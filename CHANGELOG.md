@@ -244,59 +244,76 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Chemformer ONNX decoding with self- and cross-attention KV caches through
-  encoder, initial-decoder, and cached-decoder graphs. The adapter selects cached
-  decoding from bundle metadata, preserves the existing prediction policy, and
-  continues to support original two-graph bundles without new runtime dependencies.
-  Includes checkpoint-verified export, manifests, and numerical, beam-search,
-  batching, and dependency-isolation tests.
-- Local Chemformer and ForwardChimera ONNX inference using the existing base
-  dependencies. Chimera also supports explicit checkpoint inference and ONNX
-  export through optional PyTorch extras, without RetroChimera or Lightning.
-- Shared forward prediction with up to ten deterministic rooted reactant SMILES,
-  twenty beams per augmentation, stereo-free full-InChIKey deduplication, and
-  reranking to at most ten distinct products. Inputs retain stereochemistry and
-  isotopes; representative sequence likelihoods remain separate from rank scores.
-- `ForwardReactionAssessor` for stereo-free product recovery, reciprocal-rank
-  scores, and unmatched-product alerts. One-reactant steps receive an explicit
-  assumed score of 1.0 without inference. Reusable JSON caches use model/pipeline
-  fingerprints, atomic writes, and tqdm progress; collection scripts preserve
-  route IDs, order, and existing metadata.
-- `ForwardRouteScorer` aggregates all reaction scores geometrically, including
-  assumed steps. Search scores and policy likelihoods remain separate; multiplying
-  the forward score by the search score is an explicit option.
-- Forward annotations, route assessments, and provenance round-trip through route
-  JSON. HTML reports display reaction and route scores and filter routes by
-  zero-score reactions.
-- Optional planning validation through the top-level `forward_val_config`
-  reference. Null settings preserve ordinary planning. On-the-fly validation
-  rejects candidates outside Top-K before child creation; post-processing saves
-  completed planning output before assessment and retains failed routes.
-- Shared model sessions and prediction caches across planning targets, explicit
-  low-level finalization, and timing/cache/filter statistics. Search records use
-  schema 5 for annotations, model identity, and route-owned aggregate scores while
-  accepting schemas 1 through 4.
-- `max_time: null` supports iteration-controlled runs across search algorithms,
-  with stopping reasons recorded. The ordinary time limit remains 600 seconds.
+#### Forward prediction and planning
+
+- Ordinary planning keeps forward validation off (`forward_val_config: null`).
+  When enabled, the default model is Chemformer (SynFwd-1) and the default backend is ONNX.
+  Set `model_type: chimera` and point `forward_val_path` at its bundle to use ForwardChimeraDeNovo.
+  The Python reader also supports explicit Chimera checkpoint inference with optional PyTorch.
+- `on-the-fly` checks each candidate against the expected product before creating a child.
+  A passing candidate keeps its search value. `post-processing` saves the search output first,
+  then annotates all completed routes in their original order, including misses.
+- Chemformer supports both the original two-graph ONNX bundle and the `v2` bundle with
+  a KV-cached decoder. The latter reuses self- and cross-attention keys and values during generation.
+
+#### How to read the scores
+
+**Reaction score.** For a model-checked step $i$, let $k_i$ be the position of the expected
+product in the final list of distinct predictions. Matching uses the complete stereo-free
+InChIKey, so stereoisomers match and isotope differences remain distinguishable.
+The cutoff $K$ defaults to 10.
+
+```math
+s_i = \begin{cases}
+1 & \text{for a one-reactant step (assumed)}, \\
+1/k_i & \text{for a model match at rank } k_i \le K, \\
+0 & \text{if the expected product is absent from the first } K.
+\end{cases}
+```
+
+A one-reactant step skips inference and has a null rank. A model-checked miss has a null rank
+and sets `alert=true`. The rank comes from the final list after filtering and reranking all augmentations.
+
+**Route score.** `ForwardRouteScorer` counts each of the $N$ steps once across all branches,
+including one-reactant steps. The route score is their geometric mean.
+
+```math
+F_{\mathrm{route}} = \left(\prod_{i=1}^{N} s_i\right)^{1/N}.
+```
+
+For example, a rank-four match and a one-reactant step give $\sqrt{0.25 \times 1} = 0.5$.
+Any zero-scored step gives the route a score of zero. Search score and policy log likelihood
+are reported separately. Enable `combine_search=True` to also calculate
+$S_{\mathrm{combined}} = S_{\mathrm{search}} F_{\mathrm{route}}$.
+Use these scores to rank routes by stereo-free product recovery. Experimental success and
+stereochemical correctness require independent evidence.
+
+#### Results and reuse
+
+- Reaction annotations, route scores, and provenance survive JSON export and reconstruction.
+  HTML reports show step and route scores and can filter routes with a zero-scored step.
+  `--proposals-output` exports the top-ranked product once per unique model input and links
+  it to each assessed reaction. `--from-cache` can add those links to an earlier assessment
+  without running inference or recalculating scores.
+- A planning run shares model sessions and a persistent prediction cache across targets.
+  The cache stores predictions by model fingerprint and normalized reactants, so reactions
+  with different expected products can reuse inference. Run statistics record timing, cache
+  use, and filtering. Search-record schema 5 reads earlier schemas 1–4.
+- `max_time: null` enables iteration-controlled comparisons. The ordinary limit is 600 seconds.
 
 ### Changed
 
-- One `ForwardPredictor` reader and `Tokenizer` class in `synplan.ml.inference`
-  replace the model-specific `OnnxChemformer` and `ForwardChimera` classes and import paths. Select the model with `model_type`; ONNX remains the
-  default. Native tokenization, beam search, KV caching, prediction settings, and
-  compatible cache identities are preserved without new dependencies.
-- Full third-party license terms and attribution are consolidated in the
-  distributed `LICENSE`; adapted inference sources retain short attribution and
-  modification notices.
-- The forward-planning example selects the cached SynFwd-1 v2 bundle. Ordinary
-  planning still defaults to no forward assessment. Cached bundles receive
-  separate asset-based prediction-cache identities; historical entries remain
-  intact and are not reused automatically for the new graphs.
-- Forward prediction ranks distinct product identities after augmentation rather
-  than raw single-input beams. Versioned cache fingerprints prevent historical
-  beam-10 predictions from satisfying the new generation policy. Forward scores
-  describe product recovery and are ranking heuristics, not experimental success
-  probabilities.
+- Both models use up to ten distinct reactant spellings and twenty beams per spelling.
+  Pipeline v3 removes invalid products, unchanged individual reactants, and the unchanged
+  reactant mixture before assigning ranks. It deduplicates by complete stereo-free InChIKey
+  and returns up to ten distinct products, ranked by best position and then reciprocal-rank
+  support across spellings. This can promote a match into the Top-K or change its score.
+- The prediction policy and bundle assets participate in the cache fingerprint. Historical
+  beam-10 and pipeline-v2 cache entries remain available for inspecting earlier assessments.
+  A v3 run computes its own predictions once and reuses them on subsequent runs.
+- `ForwardPredictor` and `Tokenizer` in `synplan.ml.inference` replace the model-specific
+  reader imports. Third-party terms and attribution are included in `LICENSE`.
+  See the [forward assessment guide](docs/methods/forward.rst) for configuration and examples.
 
 ### Fixed
 
@@ -304,8 +321,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   nodes. Reconstruction and exports preserve each route's scores, and search
   record loading restores legacy node-level aggregates onto Route objects.
 - Forward assessment respects package layering: chemistry helpers live in the
-  chemistry package and injected models provide their cache identity. Cache
-  identities for existing Chemformer and Chimera bundles remain compatible.
+  chemistry package and injected models provide their cache identity.
 - Discard invalid-valence generated candidates when chython cannot normalize
   them; unexpected normalization and inference errors remain visible.
 - Resolve type-checker errors for framework overrides and shutdown context-manager
