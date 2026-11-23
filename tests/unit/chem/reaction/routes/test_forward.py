@@ -161,6 +161,98 @@ def test_reopen_reuses_predictions_for_different_products(model, tmp_path):
     assert second.cache_path.is_file()
 
 
+def test_optional_proposal_references_reuse_cache_and_share_expected_products(
+    model, tmp_path
+):
+    source = [route(), route("CN"), route(reactants="CC")]
+    plain = assessor(model, tmp_path)
+    baseline = plain.assess(source)
+    cache_before = plain.cache_path.read_bytes()
+    model.calls.clear()
+    linked = assessor(model, tmp_path, include_proposal_refs=True)
+    output = linked.assess(source)
+    assert linked.fingerprint == plain.fingerprint
+    assert model.calls == [] and linked.cache_path.read_bytes() == cache_before
+    annotations = [r.steps[0].forward_prediction for r in output]
+    assert annotations[0]["proposal_id"] == annotations[1]["proposal_id"]
+    assert annotations[2]["proposal_id"] is None
+    assert [
+        {k: v for k, v in a.items() if k != "proposal_id"} for a in annotations
+    ] == [r.steps[0].forward_prediction for r in baseline]
+    path = tmp_path / "proposals.json"
+    linked.write_proposals(path)
+    proposals = json_io.read_json(path)
+    assert len(proposals["proposals"]) == 1
+    record = proposals["proposals"][annotations[0]["proposal_id"]]
+    assert record["top1_smiles"] == linked.entries["CC.N"]["canonical_products"][0]
+    assert forward.proposal_id("different", "CC.N") != annotations[0]["proposal_id"]
+
+
+def test_cache_only_enrichment_preserves_scores_metadata_and_empty_predictions(
+    model, tmp_path
+):
+    service = assessor(model, tmp_path)
+    assessed = service.assess([route(), route("CN"), route(reactants="CC")])
+    collection = {"target": {str(i): r.to_json() for i, r in enumerate(assessed)}}
+    collection["target"]["0"]["assessment"] = {"forward_score": 0.4321}
+    collection["target"]["0"]["custom"] = {"unchanged": True}
+    before = deepcopy(collection)
+    model.calls.clear()
+    updated, proposals = assess_routes.enrich_proposals(
+        collection, service.cache, service.fingerprint
+    )
+
+    def strip(value):
+        if isinstance(value, dict):
+            return {k: strip(v) for k, v in value.items() if k != "proposal_id"}
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        return value
+
+    assert strip(updated) == before == collection and model.calls == []
+    assert len(proposals["proposals"]) == 1
+    service.entries["CC.N"]["canonical_products"] = []
+    _, empty = assess_routes.enrich_proposals(
+        collection, service.cache, service.fingerprint
+    )
+    assert next(iter(empty["proposals"].values()))["top1_smiles"] is None
+    del service.entries["CC.N"]
+    with pytest.raises(ValueError, match="Missing cached prediction"):
+        assess_routes.enrich_proposals(collection, service.cache, service.fingerprint)
+
+
+def test_cache_only_cli_never_constructs_model(model, tmp_path, monkeypatch):
+    service = assessor(model, tmp_path)
+    source = tmp_path / "routes.json"
+    output, sidecar = tmp_path / "linked.json", tmp_path / "proposals.json"
+    json_io.write_json_atomic(
+        source, {"target": [service.assess([route()])[0].to_json()]}
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Cache-only export must not construct a model")
+
+    monkeypatch.setattr("synplan.ml.inference.ForwardPredictor", forbidden)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "assess_routes",
+            "--from-cache",
+            service.fingerprint,
+            "--cache",
+            str(service.cache_path),
+            "--input",
+            str(source),
+            "--output",
+            str(output),
+            "--proposals-output",
+            str(sidecar),
+        ],
+    )
+    assess_routes.main()
+    assert output.exists() and len(json_io.read_json(sidecar)["proposals"]) == 1
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -448,7 +540,7 @@ def test_script_gzip_input_output_and_default_cache(model, tmp_path, monkeypatch
     source, output = tmp_path / "input.json.gz", tmp_path / "results/output.json.gz"
     collection = {"target": [route().to_json()]}
     json_io.write_json_atomic(source, collection)
-    monkeypatch.setattr(assess_routes, "ForwardPredictor", lambda *a, **k: model)
+    monkeypatch.setattr("synplan.ml.inference.ForwardPredictor", lambda *a, **k: model)
     monkeypatch.setattr(
         "sys.argv",
         [

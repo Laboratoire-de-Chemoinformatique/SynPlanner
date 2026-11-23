@@ -22,6 +22,28 @@ BEAM_WIDTH = 20
 NUM_RESULTS = 10
 
 
+def proposal_id(fingerprint, reactants):
+    """Identify predictions independently of the expected reaction product."""
+    return hashlib.sha256(json.dumps([fingerprint, reactants]).encode()).hexdigest()
+
+
+def proposal_document(fingerprint, identity, entries, inputs):
+    """Export only the requested cached inputs; missing entries remain errors."""
+    proposals = {}
+    for value in inputs:
+        products = entries[value]["canonical_products"]
+        proposals[proposal_id(fingerprint, value)] = {
+            "model_fingerprint": fingerprint,
+            "reactants": value,
+            "top1_smiles": products[0] if products else None,
+        }
+    return {
+        "version": 1,
+        "models": {fingerprint: {"model": identity["model"], "identity": identity}},
+        "proposals": proposals,
+    }
+
+
 class ForwardReactionAssessor:
     """Annotate copies of routes with reciprocal Top-K product-recovery ranks.
 
@@ -32,13 +54,20 @@ class ForwardReactionAssessor:
     """
 
     def __init__(
-        self, model, cache_path="forward_cache.json", *, batch_size=16, top_k=10
+        self,
+        model,
+        cache_path="forward_cache.json",
+        *,
+        batch_size=16,
+        top_k=10,
+        include_proposal_refs=False,
     ):
         if batch_size < 1:
             raise ValueError("Batch size must be positive")
         if not 1 <= top_k <= 10:
             raise ValueError("Top-K must be between 1 and 10")
         self.top_k = top_k
+        self.include_proposal_refs = include_proposal_refs
         self.model = model
         self.batch_size = batch_size
         self.cache_path = Path(cache_path)
@@ -60,6 +89,15 @@ class ForwardReactionAssessor:
             self.fingerprint, {"identity": self.identity, "inputs": {}}
         )["inputs"]
         self.last_stats = {}
+
+    def write_proposals(self, path):
+        """Write a linked Top-1 sidecar for the last completed assessment."""
+        write_json_atomic(
+            path,
+            proposal_document(
+                self.fingerprint, self.identity, self.entries, self.last_inputs
+            ),
+        )
 
     def assess(self, routes, *, silent=True):
         """Return annotated copies in order, clearing stale route aggregates."""
@@ -173,6 +211,10 @@ class ForwardReactionAssessor:
                     "alert": alert,
                 }
             )
+            if self.include_proposal_refs:
+                annotations[-1]["proposal_id"] = (
+                    proposal_id(self.fingerprint, value) if value is not None else None
+                )
         occurrences = len(inputs)
         model_occurrences = occurrences - single_reactant_steps
         self.last_stats = {

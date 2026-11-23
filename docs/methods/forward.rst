@@ -669,3 +669,37 @@ reports should distinguish this shared augmented policy from historical raw
 Chemformer beam-10 results, and report loading, cold inference, and warm-cache
 time separately. All scores describe model product recovery, not experimental
 accuracy or probabilities of synthetic success.
+
+Optional linked Top-1 proposals
+------------------------------
+
+For human review, add ``--proposals-output results/forward_proposals.json`` to
+``scripts.assess_routes``. Reaction annotations then include an optional
+``proposal_id``. The separate version-1 JSON file contains ``models`` indexed by
+prediction fingerprint and ``proposals`` indexed by proposal ID. Each proposal
+stores its model fingerprint, normalized reactants, and ``top1_smiles``: the
+first canonical product in the final ranked list, not the first raw beam.
+
+Proposal IDs hash the prediction fingerprint and normalized reactants. Different
+expected products therefore share one proposal when their model inputs match.
+The export option does not change inference, matching, scores, or cache identity.
+One-reactant steps have a null reference because inference was bypassed; an empty
+prediction list has a proposal record with null ``top1_smiles``.
+
+An already assessed collection can be enriched using an explicitly selected
+historical cache fingerprint, without loading a model or changing its scores:
+
+.. code-block:: bash
+
+   python -m scripts.assess_routes \
+     --from-cache PREDICTION_FINGERPRINT --cache results/forward_cache.json \
+     --input results/scored_routes.json --output results/routes_with_proposals.json \
+     --proposals-output results/forward_proposals.json
+
+Use the fingerprint recorded for that collection's original assessment. Missing
+cached inputs are errors; this mode never falls back to inference or migrates
+historical predictions. Existing route assessments, order, IDs, and metadata are
+preserved. Keep the input, output, cache, and proposal file paths separate.
+In Python, set ``ForwardReactionAssessor(..., include_proposal_refs=True)`` and
+call ``assessor.write_proposals(path)`` after assessment. Export remains disabled
+by default.
