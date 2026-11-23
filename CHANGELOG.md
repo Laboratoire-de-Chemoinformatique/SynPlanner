@@ -250,6 +250,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   When enabled, the default model is Chemformer (SynFwd-1) and the default backend is ONNX.
   Set `model_type: chimera` and point `forward_val_path` at its bundle to use ForwardChimeraDeNovo.
   The Python reader also supports explicit Chimera checkpoint inference with optional PyTorch.
+- Download either ONNX bundle from the [SynPlanner-data presets on Hugging Face](https://huggingface.co/Laboratoire-De-Chemoinformatique/SynPlanner-data/tree/main/presets).
+  Run the command for your model from the project root, then use the downloaded directory as `forward_val_path`.
+
+  | Model | Download command | `forward_val_path` (relative to `configs/forward_predictor.yaml`) |
+  | --- | --- | --- |
+  | Chemformer (default) | `synplan download_preset --preset synplanner-forward-chemformer-onnx --save_to synplan_data` | `../synplan_data/forward/synfwd-1/v2/` |
+  | ForwardChimeraDeNovo | `synplan download_preset --preset synplanner-forward-chimera-onnx --save_to synplan_data` | `../synplan_data/forward/forwardchimera-denovo/v1/` |
+
 - `on-the-fly` checks each candidate against the expected product before creating a child.
   A passing candidate keeps its search value. `post-processing` saves the search output first,
   then annotates all completed routes in their original order, including misses.
