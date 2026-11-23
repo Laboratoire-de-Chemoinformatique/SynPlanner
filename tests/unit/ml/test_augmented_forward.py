@@ -6,12 +6,12 @@ import pytest
 from chython import inchi_key, smiles
 from rdkit import Chem
 
+from synplan.ml.inference import ForwardPredictor
 from synplan.ml.inference.forward import (
     aggregate,
     augment,
     candidate,
     canonical_reactants,
-    predict_augmented,
 )
 
 
@@ -59,10 +59,83 @@ def test_best_cleaned_rank_support_and_representative():
 
 
 def test_best_rank_dominates_support_no_padding():
-    result = aggregate("C", [row("C", "N"), row("O", "N"), row("F", "N")])
+    result = aggregate("Cl", [row("C", "N"), row("O", "N"), row("F", "N")])
     assert result["predictions"] == ["C", "O", "F", "N"]
     assert aggregate("C", [row("", "invalid")])["predictions"] == []
     assert len(aggregate("C", [row("C", "N", "O")], num_results=2)["predictions"]) == 2
+
+
+@pytest.mark.parametrize("reactants", ["CCO.N", "N.OCC"])
+def test_unchanged_components_and_mixture_removed_but_new_mixture_retained(reactants):
+    result = aggregate(
+        reactants, [row("OCC", "N", "N.OCC", "CCO.N", "CC=O", "CC=O.OCC")]
+    )
+    assert result["product_inchikeys"] == [
+        candidate(value)[1] for value in ("CC=O", "CC=O.CCO")
+    ]
+    assert result["log_likelihoods"] == [-4.0, -5.0]
+    assert result["ranking_scores"] == [1.0, 0.5 - 1e8]
+    # A subset of a larger mixture is neither one reactant nor the full input.
+    subset = aggregate("CCO.N.O", [row("N.O", "O.N.OCC")])
+    assert subset["product_inchikeys"] == [candidate("N.O")[1]]
+
+
+def test_unchanged_stereo_variants_removed_but_isotopes_and_new_stereo_retained():
+    retained = [
+        "[13CH3]C(O)F",
+        "N.[13CH3]C(O)F",
+        "C[C@H](O)Cl",
+        "C[C@H](O)Cl.C[C@@H](O)F",
+    ]
+    result = aggregate(
+        "C[C@H](O)F.N",
+        [row("C[C@@H](O)F", "CC(O)F", "N", "N.C[C@@H](O)F", *retained)],
+    )
+    assert result["product_inchikeys"] == [candidate(value)[1] for value in retained]
+    assert result["log_likelihoods"] == [-4.0, -5.0, -6.0, -7.0]
+    assert "@" in result["predictions"][2]
+
+
+def test_exclusion_compresses_ranks_and_reranks_representatives_across_augmentations():
+    result = aggregate(
+        "N.O",
+        [
+            row("N", "O.N", "invalid", "CC", "C[C@H](F)Cl", "CCC"),
+            row("O", "N", "C[C@@H](F)Cl", "CC", "CCC"),
+        ],
+    )
+    # CC and the chiral product tie at best rank 1 and support 1.5; CC came first.
+    assert result["predictions"] == [
+        candidate(value)[0] for value in ("CC", "C[C@@H](F)Cl", "CCC")
+    ]
+    assert result["log_likelihoods"] == [-3.0, -2.0, -5.0]
+    assert result["ranking_scores"] == [1.5, 1.5, 2 / 3 - 2e8]
+
+
+def test_exclusion_fills_top_ten_from_lower_decoded_beams():
+    products = ["C" * size for size in range(1, 13)]
+    result = aggregate("N.O", [row("N", "O", "O.N", *products)])
+    assert result["product_inchikeys"] == [
+        candidate(value)[1] for value in products[:10]
+    ]
+    assert result["log_likelihoods"] == [-float(i) for i in range(3, 13)]
+
+
+@pytest.mark.parametrize(
+    ("reactants", "predictions"),
+    [("CCO", ["OCC", "CCO"]), ("CCO.N", ["OCC", "N", "N.OCC", "invalid"])],
+)
+def test_all_excluded_candidates_produce_empty_results(reactants, predictions):
+    result = aggregate(reactants, [row(*predictions)])
+    for field in (
+        "predictions",
+        "canonical_products",
+        "product_inchikeys",
+        "log_likelihoods",
+        "ranking_scores",
+    ):
+        assert result[field] == []
+    assert result["augmentation_count"] == 1
 
 
 def test_augmentation_determinism_preserves_chemistry_and_stereo():
@@ -79,18 +152,29 @@ def test_augmentation_determinism_preserves_chemistry_and_stereo():
     assert augment("C.C") == ["C.C"]
 
 
-def test_augmentation_passes_directly_to_tokenizer_and_is_batch_independent():
+@pytest.mark.parametrize("model_type", ["chemformer", "chimera", "reactiont5"])
+def test_augmentation_passes_directly_to_tokenizer_and_is_batch_independent(model_type):
     received = []
 
     def raw(values, width):
+        assert width == 20
         received.extend(values)
         return [row("C", "N") for _ in values]
 
-    model = SimpleNamespace(augmentation_size=10, seed=0, _predict_batch=raw)
+    model = ForwardPredictor.__new__(ForwardPredictor)
+    model.model_type = model_type
+    model.augmentation_size, model.seed = 10, 0
+    model.tokenizer = SimpleNamespace(tokens=list(range(30)))
+    model.metadata = {"architecture": {"vocab_size": 30}}
+    model._predict_batch = raw
     inputs = ["CCO.N", "CC(=O)O", "C"]
-    expected = predict_augmented(model, inputs, batch_size=1)
-    assert predict_augmented(model, inputs, batch_size=2) == expected
-    assert predict_augmented(model, list(reversed(inputs)), batch_size=3) == list(
+    expected = model.predict(inputs, batch_size=1)
+    assert [result["predictions"] for result in expected] == [["C"], ["C", "N"], ["N"]]
+    assert len(received) == sum(
+        len(augment(canonical_reactants(value))) for value in inputs
+    )
+    assert model.predict(inputs, batch_size=2) == expected
+    assert model.predict(list(reversed(inputs)), batch_size=3) == list(
         reversed(expected)
     )
     assert any(value != canonical_reactants(value) for value in received)

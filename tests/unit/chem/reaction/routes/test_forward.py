@@ -48,7 +48,7 @@ def model(tmp_path):
                 "decoder": session.get_providers(),
             }
             self.calls = []
-            self.predictions = ["CCO"] + ["N"] * 9
+            self.predictions = ["CCO"] + ["O"] * 9
 
         prediction_identity = pipeline.prediction_identity
 
@@ -80,9 +80,9 @@ def assessor(model, tmp_path, **kwargs):
     ("predictions", "rank"),
     [
         (["CCO"] + ["N"] * 9, 1),
-        (["C", "CC", "CCC", "CCCC", "N", "O", "F", "Cl", "Br", "CCO"], 10),
-        (["N"] * 10, None),
-        (["C1CC", "", "N", "N", "CCO", "CCO"] + ["N"] * 4, 2),
+        (["C", "CCC", "CCCC", "CCCCC", "O", "F", "Cl", "Br", "I", "CCO"], 10),
+        (["O"] * 10, None),
+        (["C1CC", "", "O", "O", "CCO", "CCO"] + ["O"] * 4, 2),
     ],
 )
 def test_ranks_invalid_and_duplicate_positions(model, tmp_path, predictions, rank):
@@ -150,7 +150,7 @@ def test_reopen_reuses_predictions_for_different_products(model, tmp_path):
     expected = first.assess([route()])
     model.calls.clear()
     second = assessor(model, tmp_path)
-    actual = second.assess([route(), route("N")])
+    actual = second.assess([route(), route("O")])
     assert (
         actual[0].steps[0].forward_prediction == expected[0].steps[0].forward_prediction
     )
@@ -193,7 +193,7 @@ def test_cache_fingerprint_invalidation(model, tmp_path, monkeypatch, change):
     elif change == "results":
         monkeypatch.setattr(forward, "NUM_RESULTS", 5)
     elif change == "pipeline":
-        monkeypatch.setattr(pipeline, "PIPELINE_VERSION", 3)
+        monkeypatch.setattr(pipeline, "PIPELINE_VERSION", pipeline.PIPELINE_VERSION + 1)
     else:
         model.decoder_batch_size = 32
     new = assessor(model, tmp_path)
@@ -201,6 +201,56 @@ def test_cache_fingerprint_invalidation(model, tmp_path, monkeypatch, change):
     assert old.fingerprint != new.fingerprint
     assert len(model.calls) == 2
     assert len(json_io.read_json(new.cache_path)["models"]) == 2
+
+
+def test_version_two_cache_preserved_but_only_version_three_predictions_reused(
+    model, tmp_path, monkeypatch
+):
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline, "PIPELINE_VERSION", 2)
+        legacy = assessor(model, tmp_path)
+    legacy.entries["CC.N"] = {
+        "predictions": ["N", "CCO"],
+        "canonical_products": ["N", "CCO"],
+        "product_inchikeys": [candidate(value)[1] for value in ("N", "CCO")],
+        "log_likelihoods": [-0.1, -0.2],
+        "ranking_scores": [1.0, 0.5 - 1e8],
+        "augmentation_count": 1,
+    }
+    json_io.write_json_atomic(legacy.cache_path, legacy.cache)
+    old_group = deepcopy(legacy.cache["models"][legacy.fingerprint])
+    model.predictions = ["N", "CCO"]
+
+    current = assessor(model, tmp_path)
+    assert current.identity["pipeline_version"] == 3
+    expected = current.assess([route()])[0].steps[0].forward_prediction
+    assert expected["rank"] == 1 and expected["score"] == 1.0
+    assert len(model.calls) == 1
+    assert current.last_stats["cache_misses"] == 1
+    saved = json_io.read_json(current.cache_path)
+    assert set(saved["models"]) == {legacy.fingerprint, current.fingerprint}
+    assert saved["models"][legacy.fingerprint] == old_group
+
+    previous = current.cache_path.read_bytes()
+    model.calls.clear()
+    reopened = assessor(model, tmp_path)
+    assert reopened.assess([route()])[0].steps[0].forward_prediction == expected
+    assert model.calls == [] and reopened.last_stats["cache_hits"] == 1
+    assert reopened.cache_path.read_bytes() == previous
+
+
+def test_all_candidates_excluded_scores_zero_and_reuses_empty_cache(model, tmp_path):
+    model.predictions = ["N", "CC", "N.CC"]
+    service = assessor(model, tmp_path)
+    expected = service.assess([route()])[0].steps[0].forward_prediction
+    assert expected["rank"] is None and expected["score"] == 0.0 and expected["alert"]
+    assert service.entries["CC.N"]["predictions"] == []
+    model.calls.clear()
+    assert (
+        assessor(model, tmp_path).assess([route()])[0].steps[0].forward_prediction
+        == expected
+    )
+    assert model.calls == []
 
 
 def test_interrupted_atomic_write_keeps_completed_batches(model, tmp_path, monkeypatch):

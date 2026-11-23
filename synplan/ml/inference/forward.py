@@ -18,7 +18,7 @@ from rdkit import Chem
 from synplan.chem.rdkit_compat import canonical_reactants as canonical_reactants
 from synplan.chem.utils import forward_candidate as candidate
 
-PIPELINE_VERSION = 2
+PIPELINE_VERSION = 3
 
 
 def augment(reactants, count=10, seed=0):
@@ -62,6 +62,8 @@ def augment(reactants, count=10, seed=0):
 
 def aggregate(reactants, rows, num_results=10):
     """Rank unique identities; one vote per augmentation, never per stereoisomer."""
+    # Compare whole identities, excluding each reactant and the unchanged mixture.
+    excluded = {candidate(value)[1] for value in {reactants, *reactants.split(".")}}
     identities = {}
     for aug_index, row in enumerate(rows):
         seen = set()
@@ -69,7 +71,7 @@ def aggregate(reactants, rows, num_results=10):
             zip(row["predictions"], row["log_likelihoods"], strict=True)
         ):
             canonical, key = candidate(raw)
-            if not key or key in seen:
+            if not key or key in excluded or key in seen:
                 continue
             seen.add(key)
             rank = len(seen)

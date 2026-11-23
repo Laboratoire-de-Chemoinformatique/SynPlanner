@@ -54,7 +54,7 @@ chython molecule union. This avoids chython 1.108 reversing a chiral center at
 the root of a later component. The same handling applies to generated products.
 Inputs exceeding a model's token limit raise without truncation.
 
-Shared pipeline version 2 uses up to ten distinct rooted SMILES per input,
+Shared pipeline version 3 uses up to ten distinct rooted SMILES per input,
 including the canonical representation. Components are sorted consistently.
 A local RNG uses seed zero and a SHA-256-derived input-specific seed, so
 collection order does not affect augmentation. Root combinations are sampled
@@ -64,6 +64,16 @@ pass directly to each tokenizer, **without recanonicalization**.
 
 Each spelling generates twenty raw beams. Candidates are parsed/canonicalized
 by chython with ``fix_tautomers=False``; invalid candidates are discarded.
+For Chemformer, Chimera, and ReactionT5, also discard candidates whose complete
+stereo-free InChIKey matches an individual reactant or the entire unchanged
+reactant mixture. These exclusion keys are computed once per original input,
+using the same canonicalization and identity rules as generated candidates.
+For input ``A.B``, exclude ``A``, ``B``, and ``A.B`` (including reordered
+components and alternative SMILES spellings), but retain a new product ``P``
+and a mixture ``P.A``. Compare complete identities: do not strip fragments or
+reject partial overlaps. Stereo-only differences are excluded; isotope
+differences remain distinguishable.
+
 Within each augmentation, keep the first occurrence of each complete key from
 ``inchi_key(molecule, ignore_stereo=True)`` and assign consecutive ranks after
 filtering. Across augmentations, identities are ranked by:
@@ -84,8 +94,11 @@ The representative product comes from the best cleaned rank, then earliest
 augmentation and beam position. Its stereochemistry is retained. Its cumulative
 sequence ``log_likelihoods`` are separate from aggregate ``ranking_scores``.
 Neither is an experimental success probability. Return at most ``num_results``
-products, without padding. ``reactants`` records normalized inputs; results
-preserve input order. Other fields are ``predictions``, ``canonical_products``,
+products, without padding; the list is empty if all candidates are filtered.
+Filtering precedes cleaned ranks and final truncation, so lower-ranked decoded
+candidates can fill available result slots. It does not stop decoding early or
+change augmentation or beam settings. ``reactants`` records normalized inputs;
+results preserve input order. Other fields are ``predictions``, ``canonical_products``,
 ``product_inchikeys`` and ``augmentation_count``.
 
 .. code-block:: python
@@ -251,7 +264,11 @@ stereochemical correctness or experimental feasibility.
 
 The matching distinct product at position ``k`` receives ``rank=k``, ``score=1/k``,
 and ``alert=false``. Positions start at one. If no top-ten candidate matches,
-``rank=null``, ``score=0.0`` and ``alert=true``. Invalid candidates have been removed and duplicates collapsed before ranking. An alert means only that the expected product was not recovered in
+``rank=null``, ``score=0.0`` and ``alert=true``. Invalid and unchanged-reactant
+candidates have been removed and duplicates collapsed before ranking. Filtering
+can change ranks, reciprocal-rank scores, and on-the-fly Top-K acceptance.
+The one-reactant automatic ``1.0`` convention and geometric route aggregation
+are unchanged. An alert means only that the expected product was not recovered in
 the first ten positions. It does not identify why the model missed it.
 
 Model execution errors and failures to identify the expected product propagate
@@ -291,8 +308,15 @@ reactants identify an entry. Expected products are excluded: identical
 reactants, even with different expected products, need one model prediction.
 Each entry stores final canonical predictions, stereo-free InChIKeys,
 representative sequence log likelihoods, aggregate ranking scores and actual
-augmentation count. Pipeline version 2 cannot reuse historical single-input
-beam-10 entries. Old fingerprint groups remain intact in the cache. Final step scores are not cached:
+augmentation count. Pipeline version 3 has distinct fingerprints from both the
+historical single-input beam-10 policy and augmented pipeline version 2, which
+retained unchanged-reactant candidates. Existing cache groups and reports remain
+intact, but cannot satisfy version-3 requests. Do not migrate old final Top-10
+lists: they lack the lower-ranked decoded candidates and per-augmentation ranks
+needed to reconstruct the new ranking. New requests require new predictions;
+reopened compatible version-3 caches reuse them normally.
+
+Final step scores are not cached:
 the one-reactant exception leaves existing multi-reactant predictions reusable.
 Previously cached one-reactant entries are retained but ignored.
 

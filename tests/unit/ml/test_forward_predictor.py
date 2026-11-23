@@ -110,12 +110,9 @@ def test_batching_and_decoder_chunking_preserve_order_and_scores(model):
     encoder, decoder = model.encoder, model.decoder
     result = model.predict(["C", "N", "O"], beam_width=2, batch_size=2)
     assert [row["reactants"] for row in result] == ["C", "N", "O"]
-    assert [row["predictions"] for row in result] == [["C", "N"]] * 3
-    np.testing.assert_allclose(
-        [row["log_likelihoods"] for row in result],
-        [[-0.4, -0.5]] * 3,
-        atol=1e-6,
-    )
+    assert [row["predictions"] for row in result] == [["N"], ["C"], ["C", "N"]]
+    for row, expected in zip(result, [[-0.5], [-0.4], [-0.4, -0.5]], strict=True):
+        np.testing.assert_allclose(row["log_likelihoods"], expected, atol=1e-6)
     assert [len(call["input_ids"]) for call in encoder.calls] == [2, 1]
     assert [len(call["decoder_input_ids"]) for call in decoder.calls] == [2, 3, 1, 1, 2]
     assert max(call["decoder_input_ids"].shape[1] for call in decoder.calls) == 2

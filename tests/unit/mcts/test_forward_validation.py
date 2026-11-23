@@ -132,6 +132,19 @@ def test_different_expected_products_share_predictions(model, tmp_path):
     assert len(model.calls) == 1 and len(model.calls[0][0]) == 1
 
 
+def test_unchanged_reactant_removal_promotes_match_into_top_one(model, tmp_path):
+    model.predictions = ["CCC", "CCCC.CCC", "CCCC", "CCCCCCC"]
+    tree = two_reactant_tree()
+    tree.forward_assessor = service(model, tmp_path, top_k=1)
+    tree.run()
+    routes = tree.finalize_forward(tree.forward_assessor, "on-the-fly")
+    assert len(routes) == 1
+    assert routes[0].steps[0].forward_prediction["rank"] == 1
+    assert routes[0].assessment["forward_score"] == 1.0
+    assert tree.forward_stats.get("rejections", 0) == 0
+    assert len(model.calls) == 1
+
+
 def test_filter_precedes_node_pruning_and_evaluation(model, tmp_path, monkeypatch):
     tree = two_reactant_tree()
     tree.config.enable_pruning = True
