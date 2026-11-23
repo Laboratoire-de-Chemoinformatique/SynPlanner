@@ -45,7 +45,9 @@ def load_routes(path):
     saved = read_json(path)
     if isinstance(saved, dict) and len(saved) == 1:
         candidate = next(iter(saved.values()))
-        if isinstance(candidate, dict) and "type" not in candidate:
+        if isinstance(candidate, list) or (
+            isinstance(candidate, dict) and "type" not in candidate
+        ):
             saved = candidate
     items = saved.items() if isinstance(saved, dict) else enumerate(saved)
     labels, routes = [], []

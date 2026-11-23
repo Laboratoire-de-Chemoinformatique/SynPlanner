@@ -6,6 +6,7 @@ import pytest
 
 from scripts import assess_thermochemistry as batch
 from synplan.chem.reaction.score import AIMNetConfig, AIMNetReactionAssessor
+from synplan.mcts.search import export_routes_artifact
 
 from .test_aimnet import Calculator, route
 
@@ -27,6 +28,34 @@ def input_file(tmp_path, texts):
         encoding="utf-8",
     )
     return path
+
+
+@pytest.mark.parametrize("solved", [True, False])
+def test_single_target_planner_export_through_assessment(tmp_path, monkeypatch, solved):
+    inject(monkeypatch, Calculator())
+    trees = (
+        [route(text).to_json() for text in ("CCO>>CCO", "COC>>CCO")] if solved else []
+    )
+    artifact = export_routes_artifact({"CCO": trees}, tmp_path)
+    output = tmp_path / "results"
+    manifest = batch.run_thermochemistry_assessment(
+        artifact, output, AIMNetConfig(), tmp_path / "cache.json"
+    )
+    exported = json.loads((output / "routes_aimnet.json").read_text())
+    labels = [str(i) for i in range(len(trees))]
+    assert manifest["source"]["route_ids"] == list(exported) == labels
+    assert manifest["source"]["steps"] == len(trees)
+    assert [tree["children"][0]["smiles"] for tree in exported.values()] == [
+        tree["children"][0]["smiles"] for tree in trees
+    ]
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_load_route_id_mapping_preserves_ids_and_order(tmp_path, wrapped):
+    saved = {name: route().to_json() for name in ("42", "7")}
+    source = tmp_path / "routes.json"
+    source.write_text(json.dumps({"CCO": saved} if wrapped else saved))
+    assert batch.load_routes(source)[0] == ["42", "7"]
 
 
 def test_resume_complete_run_and_successful_cache_verification(tmp_path, monkeypatch):
