@@ -235,6 +235,7 @@ class ForwardValidationConfig(BaseConfigModel):
     """Optional planning validation; paths in YAML are relative to its directory."""
 
     forward_val_type: Literal["on-the-fly", "post-processing"] | None = None
+    model_type: Literal["chemformer", "chimera"] = "chemformer"
     forward_val_path: Path | None = None
     top_k: int = Field(default=10, ge=1, le=10)
     device: Literal["cpu", "cuda"] = "cpu"

@@ -103,11 +103,32 @@ def test_paths_and_config_validation(tmp_path):
     assert config.forward_val_path == tmp_path / "model"
     assert config.cache_path == path.parent / "cache.json"
     assert config.top_k == 3
+    with pytest.raises(ValueError, match="model_type"):
+        ForwardValidationConfig(model_type="unknown")
     for cutoff in (0, 11):
         with pytest.raises(ValueError):
             ForwardValidationConfig(top_k=cutoff)
     with pytest.raises(ValueError, match="forward_val_path"):
         load_forward_validation(ForwardValidationConfig(forward_val_type="on-the-fly"))
+
+
+@pytest.mark.parametrize("name", [None, "chemformer", "chimera"])
+def test_yaml_selects_forward_model(name, model, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    reader = Mock(return_value=model)
+    monkeypatch.setattr("synplan.ml.inference.ForwardPredictor", reader)
+    path = tmp_path / "forward.yaml"
+    path.write_text(
+        "forward_val_type: post-processing\nforward_val_path: bundle\n"
+        + (f"model_type: {name}\n" if name else "")
+    )
+    config, assessor = load_forward_validation(path, tmp_path)
+    expected = name or "chemformer"
+    reader.assert_called_once_with(
+        tmp_path / "bundle", model_type=expected, device="cpu", threads=4
+    )
+    assert config.model_type == expected and assessor.model is model
 
 
 @pytest.mark.parametrize("top_k,rank", [(1, None), (2, 2), (10, 2)])
@@ -505,6 +526,7 @@ def test_planning_runner_modes_and_shared_sessions(model, tmp_path, monkeypatch,
         saved = read_json(output / "extracted_routes_html/mapped_routes_0.json")
         assert next(iter(saved.values()))["assessment"]["forward_score"] == 0.5
         manifest = read_json(output / "forward_validation.json")
+        assert manifest["configuration"]["model_type"] == "chemformer"
         assert len(manifest["targets"]) == 2
         assert manifest["configuration"]["cache_path"] == str(
             output / "forward_cache.json"

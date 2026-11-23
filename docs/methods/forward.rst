@@ -458,6 +458,7 @@ planning YAML, not the shell's working directory. The separate file contains:
 .. code-block:: yaml
 
    forward_val_type: on-the-fly  # null, on-the-fly, post-processing
+   model_type: chemformer
    forward_val_path: ../synplan_data/forward/synfwd-1/v2/
    top_k: 10
    device: cpu
@@ -465,10 +466,12 @@ planning YAML, not the shell's working directory. The separate file contains:
    batch_size: 16
    cache_path: null
 
-``forward_val_type: null`` also disables assessment. An enabled configuration
-requires a Chemformer ONNX bundle directory. Model and explicit cache paths are
-relative to this forward YAML; a null cache path uses ``forward_cache.json`` in
-the planning results directory. CUDA is explicit and never falls back silently.
+``forward_val_type: null`` also disables assessment. When validation is enabled,
+``model_type`` defaults to ``chemformer``. To use ForwardChimeraDeNovo, set
+``model_type: chimera`` and ``forward_val_path: ../synplan_data/forward/forwardchimera-denovo/v1/``.
+Both planning modes load the selected ONNX bundle. Model and explicit cache paths
+are relative to this forward YAML. A null cache path uses ``forward_cache.json``
+in the planning results directory. CUDA is explicit and never falls back silently.
 An explicitly supplied unreadable or invalid configuration raises an error.
 
 ``top_k`` is an acceptance cutoff from 1 to 10. Prediction generation still uses

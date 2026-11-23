@@ -36,7 +36,10 @@ def load_forward_validation(config=None, results_root="."):
 
     started = perf_counter()
     model = ForwardPredictor(
-        config.forward_val_path, device=config.device, threads=config.threads
+        config.forward_val_path,
+        model_type=config.model_type,
+        device=config.device,
+        threads=config.threads,
     )
     assessor = ForwardReactionAssessor(
         model, config.cache_path, batch_size=config.batch_size, top_k=config.top_k

@@ -1,4 +1,5 @@
 forward_val_type: on-the-fly  # null, on-the-fly, post-processing
+model_type: chemformer
 forward_val_path: ../synplan_data/forward/synfwd-1/v2/
 top_k: 10
 device: cpu
