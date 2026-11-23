@@ -98,7 +98,7 @@ def main():
     )
     parser.add_argument(
         "--model-type",
-        choices=("chemformer", "chimera", "reactiont5"),
+        choices=("chemformer", "chimera"),
         default="chemformer",
     )
     parser.add_argument("--backend", choices=("onnx", "ckpt"), default="onnx")

@@ -250,12 +250,6 @@ Copyright (c) Microsoft Corporation and contributors; 2017-Present OpenNMT.
 Applies to adapted code in synplan/ml/inference/{predictor,tokenizer,
 beam_search,forward,_chimera_torch}.py.
 
-ReactionT5v2
-------------
-Tatsuya Sagawa et al., MIT. Tokenizer and checkpoint:
-sagawa/ReactionT5v2-forward-USPTO_MIT.
-Applies to the adapted input and decoding conventions in the forward adapters.
-
 The following MIT terms apply to these MIT-licensed components:
 
 permission is hereby granted, free of charge, to any person

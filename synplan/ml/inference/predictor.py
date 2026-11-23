@@ -1,30 +1,27 @@
 """Unified forward-model loading and execution.
 
-Adapted from chemformer-workflows / MolecularAI Chemformer (Apache-2.0),
-Microsoft RetroChimera v1.3.0 / OpenNMT-py 3.5.1 (MIT), and ReactionT5v2
-(Tatsuya Sagawa et al., MIT). T5 beam semantics follow Transformers 4.40.2.
+Adapted from chemformer-workflows / MolecularAI Chemformer (Apache-2.0)
+and Microsoft RetroChimera v1.3.0 / OpenNMT-py 3.5.1 (MIT).
 Copyright (c) Microsoft Corporation and contributors; 2017-Present OpenNMT.
 Modifications: unified inference plumbing with model-specific generation rules.
 See the repository LICENSE for the full third-party terms and attribution.
 """
 
 import json
-from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
 
 from . import beam_search
 from .forward import predict_augmented, prediction_identity
-from .tokenizer import INPUT_TEMPLATE, Tokenizer
+from .tokenizer import Tokenizer
 
 
 class ForwardPredictor:
     """Read a portable model bundle and predict products without training code.
 
-    Select ``chemformer``, ``chimera`` or ``reactiont5`` explicitly. ONNX is the
-    default; Chimera and ReactionT5 also support ``backend='ckpt'``. CPU uses
-    four threads by default. CUDA must be requested and initialize successfully.
+    Chemformer with ONNX is the default. Chimera also supports ``backend='ckpt'``.
+    CPU uses four threads by default. CUDA must be requested explicitly.
     ``decoder_batch_size`` limits Chemformer beam rows per decoder invocation.
     """
 
@@ -40,8 +37,8 @@ class ForwardPredictor:
         augmentation_size=10,
         seed=0,
     ):
-        if model_type not in ("chemformer", "chimera", "reactiont5"):
-            raise ValueError("Choose chemformer, chimera or reactiont5")
+        if model_type not in ("chemformer", "chimera"):
+            raise ValueError("Choose chemformer or chimera")
         if device not in ("cpu", "cuda") or backend not in ("onnx", "ckpt"):
             raise ValueError("Choose cpu/cuda and onnx/ckpt")
         if threads < 1 or decoder_batch_size < 1 or not 1 <= augmentation_size <= 10:
@@ -56,7 +53,6 @@ class ForwardPredictor:
         self.identity_name = {
             "chemformer": "OnnxChemformer",
             "chimera": "ForwardChimera",
-            "reactiont5": "ReactionT5",
         }[model_type]
         self.augmentation_size, self.seed = augmentation_size, seed
         self.metadata = json.loads(
@@ -78,19 +74,13 @@ class ForwardPredictor:
             if self.kv_cache:
                 self.runtime_files.append("decoder_with_past.onnx")
             layers = architecture.get("num_layers", 0)
-        elif model_type == "chimera":
+        else:
             self.max_length = architecture["max_seq_len"]
             self.max_generated_length = self.metadata["inference"][
                 "max_generated_seq_len"
             ]
             self.runtime_files = ["model.json", "source/vocab.txt"]
             layers = architecture["n_layers"]
-        else:
-            self.max_length = self.metadata["inference"]["max_input_length"]
-            self.max_generated_length = self.metadata["inference"]["max_length"]
-            self.length_penalty = self.metadata["inference"]["length_penalty"]
-            self.runtime_files = ["model.json", "source/tokenizer.json"]
-            layers = architecture["num_decoder_layers"]
         self.tokenizer = Tokenizer(self.directory, model_type, self.max_length)
         self.cache_names = [
             f"past_{i}_{kind}"
@@ -112,27 +102,17 @@ class ForwardPredictor:
             raise RuntimeError(f"Requested provider is unavailable: {provider}")
         options = ort.SessionOptions()
         options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
-        provider_options = {"use_tf32": "0"}
-        if self.model_type == "reactiont5":
-            provider_options["arena_extend_strategy"] = "kSameAsRequested"
-            self.arena_cleanup = ort.RunOptions()
-            self.arena_cleanup.add_run_config_entry(
-                "memory.enable_memory_arena_shrinkage",
-                "gpu:0" if self.device == "cuda" else "cpu:0",
-            )
-            files = self.metadata["onnx_files"]
-        else:
-            names = ["encoder", "decoder"]
-            if self.kv_cache:
-                names.append("decoder_with_past")
-            files = {name: [f"{name}.onnx"] for name in names}
+        names = ["encoder", "decoder"]
+        if self.kv_cache:
+            names.append("decoder_with_past")
         providers = (
-            [(provider, provider_options)] if self.device == "cuda" else [provider]
+            [(provider, {"use_tf32": "0"})] if self.device == "cuda" else [provider]
         )
         self.sessions = {}
-        for name, paths in files.items():
+        for name in names:
+            filename = f"{name}.onnx"
             session = ort.InferenceSession(
-                str(self.directory / paths[0]),
+                str(self.directory / filename),
                 sess_options=options,
                 providers=providers,
             )
@@ -142,7 +122,7 @@ class ForwardPredictor:
                 )
             self.sessions[name] = session
             if self.model_type != "chemformer":
-                self.runtime_files.extend(paths)
+                self.runtime_files.append(filename)
         if self.model_type == "chemformer":
             self.encoder, self.decoder = (
                 self.sessions["encoder"],
@@ -162,52 +142,20 @@ class ForwardPredictor:
         if self.device == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("Requested CUDA device is unavailable")
         torch.set_num_threads(threads)
-        if self.model_type == "chimera":
-            from ._chimera_torch import ChimeraNetwork
+        from ._chimera_torch import ChimeraNetwork
 
-            self.network = ChimeraNetwork.load(
-                self.directory / "source/combined.ckpt", self.device
-            )
-            self.runtime_files.append("source/combined.ckpt")
-        else:
-            from ._reactiont5_torch import DecoderGraph, EncoderGraph, load_network
-
-            self.network = load_network(self.directory / "source", self.device)
-            self.encoder = EncoderGraph(self.network)
-            self.decoder = DecoderGraph(self.network)
-            self.cached_decoder = DecoderGraph(self.network, cached=True)
-            self.runtime_files.extend(
-                ["source/config.json", "source/model.safetensors"]
-            )
+        self.network = ChimeraNetwork.load(
+            self.directory / "source/combined.ckpt", self.device
+        )
+        self.runtime_files.append("source/combined.ckpt")
         self.providers = [self.device]
 
     def prediction_identity(self, *, beam_width=20, num_results=10):
-        identity = prediction_identity(
-            self, beam_width=beam_width, num_results=num_results
-        )
-        if self.model_type == "reactiont5":
-            identity["generation"] = {
-                "version": 1,
-                "input_template": INPUT_TEMPLATE,
-                "length_penalty": self.length_penalty,
-                "early_stopping": False,
-                "min_length": 1,
-                "decoder_start_token_id": 0,
-                "eos_token_id": 1,
-            }
-            identity["runtime"]["tokenizers"] = version("tokenizers")
-            if self.backend == "ckpt":
-                identity["runtime"]["transformers"] = version("transformers")
-        return identity
+        return prediction_identity(self, beam_width=beam_width, num_results=num_results)
 
     def predict(self, reactants, beam_width=20, batch_size=16, *, num_results=10):
         """Return ordered distinct products, likelihoods and augmentation scores."""
-        if self.model_type == "reactiont5":
-            if not 1 <= beam_width < self.metadata["architecture"]["vocab_size"]:
-                raise ValueError(
-                    "Beam width must be positive and smaller than vocabulary size"
-                )
-        elif not 1 <= beam_width <= len(self.tokenizer.tokens):
+        if not 1 <= beam_width <= len(self.tokenizer.tokens):
             raise ValueError("Beam width must be between 1 and vocabulary size")
         return predict_augmented(
             self, reactants, beam_width, batch_size, num_results=num_results
@@ -216,29 +164,7 @@ class ForwardPredictor:
     def _predict_batch(self, reactants, beam_width):
         if self.model_type == "chemformer":
             return beam_search.chemformer(self, reactants, beam_width)
-        if self.model_type == "chimera":
-            return beam_search.chimera(self, reactants, beam_width)
-        ids, padding = self.tokenizer.encode(reactants)
-        mask = (~padding).astype(np.int64)
-        memory = self._encode(ids, mask)
-        hypotheses = beam_search.reactiont5(
-            lambda ids, mask, past, parents: self._decode(
-                ids, mask, memory, past, parents
-            ),
-            mask,
-            beam_width,
-            self.max_generated_length,
-            length_penalty=self.length_penalty,
-        )
-        return [
-            {
-                "reactants": value,
-                "predictions": self.tokenizer.decode([row for _, _, row in beams]),
-                "log_likelihoods": [score for _, score, _ in beams],
-                "sequence_scores": [score for score, _, _ in beams],
-            }
-            for value, beams in zip(reactants, hypotheses, strict=True)
-        ]
+        return beam_search.chimera(self, reactants, beam_width)
 
     def _run_onnx(self, name, inputs):
         session = self.sessions[name]
@@ -250,48 +176,34 @@ class ForwardPredictor:
                 binding.bind_ortvalue_input(key, value)
         for output in session.get_outputs():
             binding.bind_output(output.name, self.device)
-        if self.model_type == "reactiont5":
-            # Release unused arena regions periodically without moving live K/V.
-            cleanup = (
-                name != "decoder_with_past" or inputs["past_0_key"].shape()[2] % 16 == 1
-            )
-            session.run_with_iobinding(binding, self.arena_cleanup if cleanup else None)
-        else:
-            session.run_with_iobinding(binding)
+        session.run_with_iobinding(binding)
         return binding.get_outputs()
 
     def _encode(self, ids, mask):
         if self.backend == "onnx":
-            mask_name = (
-                "attention_mask" if self.model_type == "reactiont5" else "padding_mask"
-            )
-            return self._run_onnx("encoder", {"input_ids": ids, mask_name: mask})[0]
+            return self._run_onnx("encoder", {"input_ids": ids, "padding_mask": mask})[
+                0
+            ]
         import torch
 
         with torch.inference_mode():
             ids, mask = (
                 torch.as_tensor(value, device=self.device) for value in (ids, mask)
             )
-            if self.model_type == "chimera":
-                return self.network.encode(ids, mask)
-            return self.encoder(ids, mask)
+            return self.network.encode(ids, mask)
 
     def _decode(
         self, ids, mask, memory=None, past=None, parents=None, *, position=None
     ):
         if self.backend == "onnx":
-            mask_name = (
-                "attention_mask" if self.model_type == "reactiont5" else "padding_mask"
-            )
-            inputs = {"input_ids": ids, mask_name: mask}
+            inputs = {"input_ids": ids, "padding_mask": mask}
             name = "decoder" if past is None else "decoder_with_past"
             if past is None:
                 inputs["memory"] = memory
             else:
                 inputs.update(zip(self.cache_names, past, strict=True))
                 inputs["beam_indices"] = parents
-                if self.model_type == "chimera":
-                    inputs["position"] = np.asarray(position, dtype=np.int64)
+                inputs["position"] = np.asarray(position, dtype=np.int64)
             output = self._run_onnx(name, inputs)
             return output[0].numpy(), output[1:]
         import torch
@@ -305,14 +217,9 @@ class ForwardPredictor:
                 if parents is None
                 else torch.as_tensor(parents, device=self.device)
             )
-            if self.model_type == "chimera":
-                output = self.network.decode(
-                    ids, mask, position, memory=memory, past=past, beam_indices=parents
-                )
-            elif past is None:
-                output = self.decoder(ids, mask, memory)
-            else:
-                output = self.cached_decoder(ids, mask, parents, *past)
+            output = self.network.decode(
+                ids, mask, position, memory=memory, past=past, beam_indices=parents
+            )
             return output[0].cpu().numpy(), output[1:]
 
     def _decode_full_prefix(self, prefix, memory, mask):

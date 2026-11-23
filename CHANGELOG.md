@@ -250,12 +250,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   continues to support original two-graph bundles without new runtime dependencies.
   Includes checkpoint-verified export, manifests, and numerical, beam-search,
   batching, and dependency-isolation tests.
-- `ReactionT5v2-forward-USPTO_MIT` forward prediction with ONNX by default,
-  optional Transformers checkpoint inference, blank reagents, and the shared
-  augmented stereo-free ranking policy. Includes pinned checkpoint download,
-  cached-decoder ONNX export, manifests, and collection-script selection. The
-  `reactiont5` tokenizer extra supports ONNX inference; separate optional extras
-  provide checkpoint inference and export.
 - Local Chemformer and ForwardChimera ONNX inference using the existing base
   dependencies. Chimera also supports explicit checkpoint inference and ONNX
   export through optional PyTorch extras, without RetroChimera or Lightning.
@@ -288,8 +282,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - One `ForwardPredictor` reader and `Tokenizer` class in `synplan.ml.inference`
-  replace the model-specific `OnnxChemformer`, `ForwardChimera`, and `ReactionT5`
-  classes and import paths. Select the model with `model_type`; ONNX remains the
+  replace the model-specific `OnnxChemformer` and `ForwardChimera` classes and import paths. Select the model with `model_type`; ONNX remains the
   default. Native tokenization, beam search, KV caching, prediction settings, and
   compatible cache identities are preserved without new dependencies.
 - Full third-party license terms and attribution are consolidated in the

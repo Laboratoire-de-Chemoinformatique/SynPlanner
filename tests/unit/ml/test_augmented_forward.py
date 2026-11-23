@@ -152,7 +152,7 @@ def test_augmentation_determinism_preserves_chemistry_and_stereo():
     assert augment("C.C") == ["C.C"]
 
 
-@pytest.mark.parametrize("model_type", ["chemformer", "chimera", "reactiont5"])
+@pytest.mark.parametrize("model_type", ["chemformer", "chimera"])
 def test_augmentation_passes_directly_to_tokenizer_and_is_batch_independent(model_type):
     received = []
 
@@ -165,7 +165,6 @@ def test_augmentation_passes_directly_to_tokenizer_and_is_batch_independent(mode
     model.model_type = model_type
     model.augmentation_size, model.seed = 10, 0
     model.tokenizer = SimpleNamespace(tokens=list(range(30)))
-    model.metadata = {"architecture": {"vocab_size": 30}}
     model._predict_batch = raw
     inputs = ["CCO.N", "CC(=O)O", "C"]
     expected = model.predict(inputs, batch_size=1)
@@ -193,7 +192,7 @@ def test_chiral_root_in_later_component_keeps_stereo_and_isotope():
 def test_invalid_valence_candidate_is_discarded():
     from synplan.chem.utils import forward_candidate
 
-    # A real ReactionT5 beam triggers TypeError in chython 1.108's normalizer.
+    # This invalid-valence beam triggers TypeError in chython 1.108's normalizer.
     assert forward_candidate("N#CC1(c2ccc(NC(=O)c3cccn=C3NCc3ccncc3)cc2)CCCC1") == (
         None,
         None,
