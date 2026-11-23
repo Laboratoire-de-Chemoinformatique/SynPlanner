@@ -139,7 +139,7 @@ class ReferenceTable(BaseModel):
             "gas_acidity", rule, dg, dh, "use experimental enthalpy and Gibbs energy"
         )
 
-    def _aqueous_values(self, species, gas, water):
+    def _aqueous_values(self, species, gas, water, recorded_corrections):
         """Return a raw baseline, its species, and the aqueous correction to it."""
         if species == "[H+]":
             rule = self.ion_solvation[species]
@@ -184,29 +184,40 @@ class ReferenceTable(BaseModel):
             rule = self.protonated_bases[species]
             parent = water(rule.parent)
             shift = proton - rt_ln10 * rule.value
-            try:
-                raw = water(species)
-            except MolecularCalculationError as exc:
-                correction = _correction(
-                    "base_pka",
-                    rule,
-                    shift,
-                    shift,
-                    "retain aqueous neutral base entropy",
-                )
-                correction["raw_species_failure"] = {
-                    "species": species,
-                    **exc.to_dict(),
-                }
-                return parent, rule.parent, correction
-            shift += (parent["gibbs_eV"] - raw["gibbs_eV"]) * EV_TO_KCAL_MOL
-            return (
-                raw,
-                species,
-                _correction(
-                    "base_pka", rule, shift, shift, "retain CPCM species entropy"
+            # A previous assessment can have used the neutral parent after the
+            # raw cation failed. Replay only that choice, recomputing the cycle.
+            failure = next(
+                (
+                    entry["raw_species_failure"]
+                    for entry in recorded_corrections
+                    if entry["reason"] == "base_pka"
+                    and entry.get("raw_species_failure", {}).get("species") == species
                 ),
+                None,
             )
+            if failure is None:
+                try:
+                    raw = water(species)
+                except MolecularCalculationError as exc:
+                    failure = {"species": species, **exc.to_dict()}
+                else:
+                    shift += (parent["gibbs_eV"] - raw["gibbs_eV"]) * EV_TO_KCAL_MOL
+                    return (
+                        raw,
+                        species,
+                        _correction(
+                            "base_pka",
+                            rule,
+                            shift,
+                            shift,
+                            "retain CPCM species entropy",
+                        ),
+                    )
+            correction = _correction(
+                "base_pka", rule, shift, shift, "retain aqueous neutral base entropy"
+            )
+            correction["raw_species_failure"] = failure
+            return parent, rule.parent, correction
 
         raw = water(species)
         correction = None
@@ -234,7 +245,7 @@ class ReferenceTable(BaseModel):
             )
         return raw, species, correction
 
-    def molecular_values(self, species, phase, gas, water):
+    def molecular_values(self, species, phase, gas, water, *, recorded_corrections=()):
         """Apply both measured cycles to a copy and preserve every raw molecular record."""
         corrections = []
         if rule := self.gas_acidities.get(species):
@@ -242,7 +253,9 @@ class ReferenceTable(BaseModel):
         if phase == "gas":
             raw, base_species = gas(species), species
         else:
-            raw, base_species, entry = self._aqueous_values(species, gas, water)
+            raw, base_species, entry = self._aqueous_values(
+                species, gas, water, recorded_corrections
+            )
             if entry is not None:
                 corrections.append(entry)
         if not corrections:

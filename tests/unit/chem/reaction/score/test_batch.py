@@ -1,11 +1,18 @@
 """Exact-run checkpoint resume and visible aborts without model dependencies."""
 
 import json
+import sqlite3
+from contextlib import closing
 
 import pytest
 
 from scripts import assess_thermochemistry as batch
 from synplan.chem.reaction.score import AIMNetConfig, AIMNetReactionAssessor
+from synplan.chem.reaction.score.aimnet.config import MolecularCalculationError
+from synplan.chem.reaction.score.aimnet.molecular import (
+    PROTON_REFERENCE,
+    AIMNetMolecularCalculator,
+)
 from synplan.mcts.search import export_routes_artifact
 
 from .test_aimnet import Calculator, route
@@ -78,6 +85,95 @@ def test_resume_complete_run_and_successful_cache_verification(tmp_path, monkeyp
     assert list(
         json.loads((output / "routes_aimnet.json").read_text(encoding="utf-8"))
     ) == ["10", "11"]
+
+
+@pytest.fixture
+def aqueous_config(pytestconfig):
+    return AIMNetConfig.from_yaml(
+        str(pytestconfig.rootpath / "configs/aimnet_aqueous.yaml")
+    )
+
+
+@pytest.fixture
+def aqueous_backend(monkeypatch):
+    calls = []
+
+    def calculate(self, species):
+        calls.append((self.config.phase, species))
+        if calls[-1] == ("cpcm_water", "[NH4+]"):
+            raise MolecularCalculationError(
+                "conformers", "no_valid_minimum", "raw ion failed"
+            )
+        return {
+            **Calculator().calculate(species),
+            "electronic_energy_reference": PROTON_REFERENCE,
+        }
+
+    monkeypatch.setattr(
+        AIMNetMolecularCalculator, "identity", lambda self: {"phase": self.config.phase}
+    )
+    monkeypatch.setattr(AIMNetMolecularCalculator, "calculate", calculate)
+    return calls
+
+
+@pytest.mark.parametrize("suffix", [".json", ".sqlite"])
+def test_verify_aqueous_fallback_then_retry_in_new_assessment(
+    tmp_path, aqueous_backend, aqueous_config, suffix
+):
+    source = input_file(tmp_path, ["N.Cl>>[NH4+].[Cl-]"])
+    cache = tmp_path / ("molecules" + suffix)
+    output = tmp_path / "assessed"
+    manifest = batch.run_assessment(
+        source, output, aqueous_config, cache, verify_cache=True
+    )
+    assert manifest["run_status"] == "complete"
+    assert manifest["cached_rerun"]["successful_reactions"] == 1
+    assert manifest["cached_rerun"]["molecular_calculations"] == 0
+    annotation = json.loads((output / "reactions/00000.json").read_text())["annotation"]
+    assert annotation["status"] == "ok"
+    correction = annotation["molecules"]["[NH4+]"]["corrections"][0]
+    assert correction["reason"] == "base_pka"
+    assert correction["raw_species_failure"]["reason"] == "no_valid_minimum"
+    assert aqueous_backend.count(("cpcm_water", "[NH4+]")) == 1
+    aqueous_backend.clear()
+    batch.run_assessment(source, tmp_path / "retry", aqueous_config, cache)
+    assert aqueous_backend == [("cpcm_water", "[NH4+]")]
+
+
+@pytest.mark.parametrize("missing", ["N", "[H+]"])
+def test_verify_fallback_requires_cached_parent_and_gas_proton(
+    tmp_path, aqueous_backend, aqueous_config, missing
+):
+    source = input_file(tmp_path, ["N.Cl>>[NH4+].[Cl-]"])
+    cache = tmp_path / "molecules.sqlite"
+    output = tmp_path / "assessed"
+    batch.run_assessment(source, output, aqueous_config, cache)
+    with closing(sqlite3.connect(cache)) as db, db:
+        assert (
+            db.execute("DELETE FROM molecules WHERE smiles=?", (missing,)).rowcount > 0
+        )
+    aqueous_backend.clear()
+    with pytest.raises(RuntimeError, match="Missing verified cache entry") as caught:
+        batch.run_assessment(source, output, aqueous_config, cache, verify_cache=True)
+    assert missing in str(caught.value)
+    assert aqueous_backend == []
+
+
+def test_verify_fallback_detects_changed_reaction_energy(
+    tmp_path, aqueous_backend, aqueous_config
+):
+    source = input_file(tmp_path, ["N.Cl>>[NH4+].[Cl-]"])
+    cache = tmp_path / "molecules.sqlite"
+    output = tmp_path / "assessed"
+    batch.run_assessment(source, output, aqueous_config, cache)
+    checkpoint = output / "reactions/00000.json"
+    record = json.loads(checkpoint.read_text())
+    record["annotation"]["variants"][0]["delta_g"] += 1
+    checkpoint.write_text(json.dumps(record))
+    aqueous_backend.clear()
+    with pytest.raises(RuntimeError, match="Cache verification mismatch"):
+        batch.run_assessment(source, output, aqueous_config, cache, verify_cache=True)
+    assert aqueous_backend == []
 
 
 def test_abort_keeps_results_and_marks_unprocessed_steps(tmp_path, monkeypatch):

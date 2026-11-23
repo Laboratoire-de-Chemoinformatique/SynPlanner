@@ -297,8 +297,6 @@ def run_thermochemistry_assessment(
             elapsed_seconds=perf_counter() - started,
         )
         if verify_cache:
-            # Retry only successful reactions: failed molecules are intentionally
-            # not molecular-cache entries. Verify all successful species via a new assessor.
             eligible = [
                 (rxn, row)
                 for rxn, row in zip(reactions, completed, strict=True)
@@ -309,30 +307,15 @@ def run_thermochemistry_assessment(
                 )
             ]
             warm = AIMNetReactionAssessor(
-                config, cache_path, calculator=service.calculator
+                config,
+                cache_path,
+                calculator=service.calculator,
+                gas_calculator=service.gas.calculator if service.gas else None,
             )
-            original_calculate = service.calculator.calculate
-
-            def unexpected(smiles):
-                raise AssertionError(
-                    f"Successful cached molecule recalculated: {smiles}"
-                )
-
-            service.calculator.calculate = unexpected
-            try:
-                repeated = warm.assess_reactions([rxn for rxn, _ in eligible])
-            finally:
-                service.calculator.calculate = original_calculate
-            assert warm.last_stats["molecular_calculations"] == 0
-            assert [r["variants"] for r in repeated] == [
-                r["variants"] for _, r in eligible
-            ]
-            for current, (_, previous) in zip(repeated, eligible, strict=True):
-                for phase, entry in previous.get("additional_phases", {}).items():
-                    assert (
-                        current["additional_phases"][phase]["variants"]
-                        == entry["variants"]
-                    )
+            warm.assess_reactions(
+                (rxn for rxn, _ in eligible),
+                verify_against=(row for _, row in eligible),
+            )
             manifest["cached_rerun"] = {
                 **warm.last_stats,
                 "scope": "all previously successful reactions",

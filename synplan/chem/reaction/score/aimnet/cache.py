@@ -75,7 +75,14 @@ class MolecularCache:
         self.seen_species: set[str] = set()
         self.failures: dict[str, MolecularCalculationError] = {}
 
-    def get(self, smiles: str, calculator: MolecularCalculator, stats: dict) -> dict:
+    def get(
+        self,
+        smiles: str,
+        calculator: MolecularCalculator,
+        stats: dict,
+        *,
+        cache_only: bool = False,
+    ) -> dict:
         if self._entries is None:
             self.identity = {
                 "assessment_version": ASSESSMENT_VERSION,
@@ -97,11 +104,19 @@ class MolecularCache:
                 and cached.get("electronic_energy_reference") != PROTON_REFERENCE
             )
             if stale_proton or symmetry_error(smiles, cached, self.config):
+                if cache_only:
+                    raise RuntimeError(
+                        f"Invalid verified cache entry for {self.config.phase} {smiles}"
+                    )
                 del self._entries[smiles]
                 stats["cache_invalidations"] += 1
             else:
                 stats["cache_hits"] += 1
                 return cached
+        if cache_only:
+            raise RuntimeError(
+                f"Missing verified cache entry for {self.config.phase} {smiles}"
+            )
         if smiles in self.failures:
             raise self.failures[smiles]
         stats["molecular_calculations"] += 1

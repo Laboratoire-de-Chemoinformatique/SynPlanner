@@ -223,7 +223,7 @@ def test_real_dual_phase_reuses_molecular_registry(calculation, tmp_path):
     assert assessor.last_stats["molecular_calculations"] == 6
     assert all(m["requested_conformers"] == 50 for m in row["molecules"].values())
     warm = AIMNetReactionAssessor(config, db)
-    repeated = warm.assess_reactions([reaction])[0]
+    repeated = warm.assess_reactions([reaction], verify_against=[row])[0]
     assert repeated["variants"] == row["variants"]
     assert (
         repeated["additional_phases"]["gas"]["variants"]

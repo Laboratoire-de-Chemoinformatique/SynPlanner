@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from copy import deepcopy
+from functools import partial
+from itertools import repeat
 from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING
@@ -29,6 +31,16 @@ if TYPE_CHECKING:
     from chython.containers import ReactionContainer
 
     from synplan.chem.reaction.routes import Route
+
+
+def _verify_variants(result, previous):
+    if (
+        result["status"] != previous["status"]
+        or result["variants"] != previous["variants"]
+    ):
+        raise RuntimeError(
+            f"Cache verification mismatch for {result['original_reaction']}"
+        )
 
 
 class AIMNetReactionAssessor:
@@ -99,8 +111,10 @@ class AIMNetReactionAssessor:
     def identity(self) -> dict | None:
         return self._cache.identity
 
-    def _molecule(self, smiles: str) -> dict:
-        return self._cache.get(smiles, self.calculator, self.last_stats)
+    def _molecule(self, smiles: str, *, cache_only: bool = False) -> dict:
+        return self._cache.get(
+            smiles, self.calculator, self.last_stats, cache_only=cache_only
+        )
 
     def run_identity(self):
         identity = self.calculator.identity()
@@ -112,15 +126,28 @@ class AIMNetReactionAssessor:
             }
         return identity
 
-    def _species_values(self, species):
+    def _species_values(self, species, previous):
+        cache_only = previous is not None
         if self.references is None:
-            return self._molecule(species)
-        gas = self.gas._molecule if self.gas else self._molecule
+            return self._molecule(species, cache_only=cache_only)
+        gas = partial((self.gas or self)._molecule, cache_only=cache_only)
+        water = partial(self._molecule, cache_only=cache_only)
+        corrections = (
+            previous["molecules"][species].get("corrections", ()) if cache_only else ()
+        )
         return self.references.molecular_values(
-            species, self.config.phase, gas, self._molecule
+            species, self.config.phase, gas, water, recorded_corrections=corrections
         )
 
-    def _reaction(self, reaction: ReactionContainer) -> dict:
+    def _reaction(
+        self, reaction: ReactionContainer, previous: dict | None = None
+    ) -> dict:
+        if (
+            previous is not None
+            and previous["calculation"].get("reference_table_sha256")
+            != self.reference_digest
+        ):
+            raise RuntimeError("Reference table changed since the saved assessment")
         result = {
             "version": ASSESSMENT_VERSION,
             "status": "skipped",
@@ -190,7 +217,9 @@ class AIMNetReactionAssessor:
                 if smiles in result["molecules"]:
                     continue
                 try:
-                    result["molecules"][smiles] = deepcopy(self._species_values(smiles))
+                    result["molecules"][smiles] = deepcopy(
+                        self._species_values(smiles, previous)
+                    )
                 except MolecularCalculationError as exc:
                     failures.append(
                         {
@@ -252,8 +281,13 @@ class AIMNetReactionAssessor:
         *,
         silent: bool = True,
         on_reaction: Callable[[int, dict], None] | None = None,
+        verify_against: Iterable[dict] | None = None,
     ) -> list[dict]:
-        """Return aligned, JSON-compatible annotations; failures are never zeros."""
+        """Assess reactions, or reproduce saved successes using cached raw inputs only.
+
+        With ``verify_against``, each annotation supplies the original reference-cycle
+        choice for its reaction. Missing cache entries and changed variants raise.
+        """
         started = perf_counter()
         self.last_stats = {
             "cache_hits": 0,
@@ -268,18 +302,24 @@ class AIMNetReactionAssessor:
             self.gas.last_stats = self.last_stats
         self.completed_reactions = []
         results = self.completed_reactions
-        for index, reaction in enumerate(
-            tqdm(
-                reactions,
-                desc="AIMNet thermochemistry",
-                unit="reaction",
-                disable=silent,
-            )
+        progress = tqdm(
+            reactions, desc="AIMNet thermochemistry", unit="reaction", disable=silent
+        )
+        records = verify_against if verify_against is not None else repeat(None)
+        for index, (reaction, previous) in enumerate(
+            zip(progress, records, strict=verify_against is not None)
         ):
-            result = self._reaction(reaction)
+            result = self._reaction(reaction, previous)
             if self.config.also_calculate_gas:
                 assert self.gas is not None
-                alternate = self.gas._reaction(reaction)
+                saved_gas = (
+                    previous["additional_phases"]["gas"]
+                    if previous is not None
+                    else None
+                )
+                alternate = self.gas._reaction(reaction, saved_gas)
+                if saved_gas is not None:
+                    _verify_variants(alternate, saved_gas)
                 gas_variants = {
                     v["reaction"]: v
                     for v in alternate["variants"]
@@ -295,6 +335,8 @@ class AIMNetReactionAssessor:
                 result.update(
                     version=2, phase="cpcm_water", additional_phases={"gas": alternate}
                 )
+            if previous is not None:
+                _verify_variants(result, previous)
             result["calculation"] = self._calculation_provenance()
             results.append(result)
             if on_reaction is not None:
