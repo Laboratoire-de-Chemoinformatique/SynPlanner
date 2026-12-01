@@ -3,29 +3,29 @@ revision = 3
 requires-python = ">=3.10, <3.15"
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version < '3.11' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version < '3.11' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version < '3.11' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version < '3.11' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version < '3.11' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version < '3.11' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version < '3.11' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 conflicts = [[
@@ -266,15 +266,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/3a/1e/365a9144db3254f86f1b974660b9ede1e9a38c9dc0730e4a9b1192eec5d6/altair-6.1.0.tar.gz", hash = "sha256:dda699216cf85b040d968ae5a569ad45957616811e38760a85e5118269daca67", size = 765519, upload-time = "2026-04-21T13:08:46.44Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ce/63/5dacc8d8306c715088b897a479e551bc0779fd2f0f26c97fec5e36542b4e/altair-6.1.0-py3-none-any.whl", hash = "sha256:fdf5fd939512e5b2fc4441c82dfd2635e706defbd037db0ac429ef5ddce66c3b", size = 796996, upload-time = "2026-04-21T13:08:48.549Z" },
-]
-
-[[package]]
-name = "annotated-doc"
-version = "0.0.4"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/57/ba/046ceea27344560984e26a590f90bc7f4a75b06701f653222458922b558c/annotated_doc-0.0.4.tar.gz", hash = "sha256:fbcda96e87e9c92ad167c2e53839e57503ecfda18804ea28102353485033faa4", size = 7288, upload-time = "2025-11-10T22:07:42.062Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl", hash = "sha256:571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320", size = 5303, upload-time = "2025-11-10T22:07:40.673Z" },
 ]
 
 [[package]]
@@ -884,24 +875,24 @@ version = "1.3.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 dependencies = [
@@ -1469,24 +1460,24 @@ version = "0.22.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ae/b6/03bb70946330e88ffec97aefd3ea75ba575cb2e762061e0e62a213befee8/docutils-0.22.4.tar.gz", hash = "sha256:4db53b1fde9abecbb74d91230d32ab626d94f6badfc575d6db9194a49df29968", size = 2291750, upload-time = "2025-12-18T19:00:26.443Z" }
@@ -2042,22 +2033,21 @@ wheels = [
 
 [[package]]
 name = "huggingface-hub"
-version = "1.14.0"
+version = "0.36.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128') or (extra == 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128')" },
-    { name = "httpx" },
+    { name = "hf-xet", marker = "platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128') or (extra == 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128')" },
     { name = "packaging" },
     { name = "pyyaml" },
+    { name = "requests" },
     { name = "tqdm" },
-    { name = "typer" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/40/43109e943fd718b0ccd0cd61eb4f1c347df22bf81f5874c6f22adf44bcff/huggingface_hub-1.14.0.tar.gz", hash = "sha256:d6d2c9cd6be1d02ae9ec6672d5587d10a427f377db688e82528f426a041622c2", size = 782365, upload-time = "2026-05-06T14:14:34.278Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7c/b7/8cb61d2eece5fb05a83271da168186721c450eb74e3c31f7ef3169fa475b/huggingface_hub-0.36.2.tar.gz", hash = "sha256:1934304d2fb224f8afa3b87007d58501acfda9215b334eed53072dd5e815ff7a", size = 649782, upload-time = "2026-02-06T09:24:13.098Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/a5/33b49ba7bea7c41bb37f74ec0f8beea0831e052330196633fe2c77516ea6/huggingface_hub-1.14.0-py3-none-any.whl", hash = "sha256:efe075535c62e130b30e836b138e13785f6f043d1f0539e0a39aa411a99e90b8", size = 661479, upload-time = "2026-05-06T14:14:32.029Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/af/48ac8483240de756d2438c380746e7130d1c6f75802ef22f3c6d49982787/huggingface_hub-0.36.2-py3-none-any.whl", hash = "sha256:48f0c8eac16145dfce371e9d2d7772854a4f591bcb56c9cf548accf531d54270", size = 566395, upload-time = "2026-02-06T09:24:11.133Z" },
 ]
 
 [[package]]
@@ -2832,24 +2822,24 @@ version = "4.2.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 dependencies = [
@@ -3322,24 +3312,24 @@ version = "5.0.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 dependencies = [
@@ -3471,24 +3461,24 @@ version = "3.6.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/6a/51/63fe664f3908c97be9d2e4f1158eb633317598cfa6e1fc14af5383f17512/networkx-3.6.1.tar.gz", hash = "sha256:26b7c357accc0c8cde558ad486283728b65b6a95d85ee1cd66bafab4c8168509", size = 2517025, upload-time = "2025-12-08T17:02:39.908Z" }
@@ -3617,24 +3607,24 @@ version = "2.4.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d7/9f/b8cef5bffa569759033adda9481211426f12f53299629b410340795c2514/numpy-2.4.4.tar.gz", hash = "sha256:2d390634c5182175533585cc89f3608a4682ccb173cc9bb940b2881c8d6f8fa0", size = 20731587, upload-time = "2026-03-29T13:22:01.298Z" }
@@ -4454,24 +4444,24 @@ version = "1.29.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 dependencies = [
@@ -5920,24 +5910,24 @@ version = "1.17.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.11.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 dependencies = [
@@ -6036,15 +6026,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/0d/1c/73e719955c59b8e424d015ab450f51c0af856ae46ea2da83eba51cc88de1/setuptools-81.0.0.tar.gz", hash = "sha256:487b53915f52501f0a79ccfd0c02c165ffe06631443a886740b91af4b7a5845a", size = 1198299, upload-time = "2026-02-06T21:10:39.601Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e1/e3/c164c88b2e5ce7b24d667b9bd83589cf4f3520d97cad01534cd3c4f55fdb/setuptools-81.0.0-py3-none-any.whl", hash = "sha256:fdd925d5c5d9f62e4b74b30d6dd7828ce236fd6ed998a08d81de62ce5a6310d6", size = 1062021, upload-time = "2026-02-06T21:10:37.175Z" },
-]
-
-[[package]]
-name = "shellingham"
-version = "1.5.4"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/58/15/8b3609fd3830ef7b27b655beb4b4e9c62313a4e8da8c676e142cc210d58e/shellingham-1.5.4.tar.gz", hash = "sha256:8dbca0739d487e5bd35ab3ca4b36e11c4078f3a234bfce294b0a0291363404de", size = 10310, upload-time = "2023-10-24T04:13:40.426Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl", hash = "sha256:7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686", size = 9755, upload-time = "2023-10-24T04:13:38.866Z" },
 ]
 
 [[package]]
@@ -6159,19 +6140,19 @@ version = "9.1.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
-    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version >= '3.14' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.13.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.13.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
+    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
     "python_full_version == '3.12.*' and extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128'",
 ]
 dependencies = [
@@ -6410,6 +6391,21 @@ curation = [
     { name = "torch", version = "2.11.0+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "extra == 'extra-10-synplanner-cu126' or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128')" },
     { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128') or (extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128')" },
 ]
+forward-checkpoint = [
+    { name = "torch", version = "2.11.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128') or (extra == 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128')" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128') or (extra == 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128') or (extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128')" },
+    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128') or (extra == 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128')" },
+    { name = "torch", version = "2.11.0+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "extra == 'extra-10-synplanner-cu126' or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128')" },
+    { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128') or (extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128')" },
+]
+forward-export = [
+    { name = "onnx" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-10-synplanner-cpu') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128') or (extra == 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128')" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128') or (extra == 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128') or (extra != 'extra-10-synplanner-cpu' and extra != 'extra-10-synplanner-cu126' and extra != 'extra-10-synplanner-cu128')" },
+    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-10-synplanner-cpu') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128') or (extra == 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128')" },
+    { name = "torch", version = "2.11.0+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "extra == 'extra-10-synplanner-cu126' or (extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128')" },
+    { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(extra == 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu126') or (extra != 'extra-10-synplanner-cu126' and extra == 'extra-10-synplanner-cu128') or (extra != 'extra-10-synplanner-cpu' and extra == 'extra-10-synplanner-cu128')" },
+]
 gui = [
     { name = "streamlit" },
     { name = "streamlit-ketcher" },
@@ -6468,6 +6464,7 @@ requires-dist = [
     { name = "matplotlib", marker = "extra == 'training'", specifier = ">=3.7" },
     { name = "matplotlib-venn", marker = "extra == 'training'", specifier = ">=1.1" },
     { name = "numpy", specifier = ">=2" },
+    { name = "onnx", marker = "extra == 'forward-export'", specifier = ">=1.17" },
     { name = "onnx", marker = "extra == 'training'", specifier = ">=1.17" },
     { name = "onnxruntime", marker = "python_full_version < '3.11'", specifier = ">=1.23,<1.24" },
     { name = "onnxruntime", marker = "python_full_version >= '3.11'", specifier = ">=1.23" },
@@ -6487,6 +6484,8 @@ requires-dist = [
     { name = "torch", marker = "extra == 'cu126'", specifier = ">=2.0", index = "https://download.pytorch.org/whl/cu126", conflict = { package = "synplanner", extra = "cu126" } },
     { name = "torch", marker = "extra == 'cu128'", specifier = ">=2.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "synplanner", extra = "cu128" } },
     { name = "torch", marker = "extra == 'curation'", specifier = ">=2.0" },
+    { name = "torch", marker = "extra == 'forward-checkpoint'", specifier = ">=2.5" },
+    { name = "torch", marker = "extra == 'forward-export'", specifier = ">=2.5" },
     { name = "torch", marker = "extra == 'training'", specifier = ">=2.6" },
     { name = "torch-geometric", marker = "extra == 'cpu'", specifier = ">=2.4.0" },
     { name = "torch-geometric", marker = "extra == 'cu126'", specifier = ">=2.4.0" },
@@ -6495,7 +6494,7 @@ requires-dist = [
     { name = "torchmetrics", marker = "extra == 'training'", specifier = ">=1.0" },
     { name = "tqdm", specifier = ">=4.66" },
 ]
-provides-extras = ["curation", "training", "gui", "all", "cpu", "cu126", "cu128"]
+provides-extras = ["forward-checkpoint", "forward-export", "curation", "training", "gui", "all", "cpu", "cu126", "cu128"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -6987,21 +6986,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/e0/a8/949edebe3a82774c1ec34f637f5dd82d1cf22c25e963b7d63771083bbee5/twine-6.2.0.tar.gz", hash = "sha256:e5ed0d2fd70c9959770dce51c8f39c8945c574e18173a7b81802dab51b4b75cf", size = 172262, upload-time = "2025-09-04T15:43:17.255Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3a/7a/882d99539b19b1490cac5d77c67338d126e4122c8276bf640e411650c830/twine-6.2.0-py3-none-any.whl", hash = "sha256:418ebf08ccda9a8caaebe414433b0ba5e25eb5e4a927667122fbe8f829f985d8", size = 42727, upload-time = "2025-09-04T15:43:15.994Z" },
-]
-
-[[package]]
-name = "typer"
-version = "0.25.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "annotated-doc" },
-    { name = "click" },
-    { name = "rich" },
-    { name = "shellingham" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e4/51/9aed62104cea109b820bbd6c14245af756112017d309da813ef107d42e7e/typer-0.25.1.tar.gz", hash = "sha256:9616eb8853a09ffeabab1698952f33c6f29ffdbceb4eaeecf571880e8d7664cc", size = 122276, upload-time = "2026-04-30T19:32:16.964Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/3f/f9/2b3ff4e56e5fa7debfaf9eb135d0da96f3e9a1d5b27222223c7296336e5f/typer-0.25.1-py3-none-any.whl", hash = "sha256:75caa44ed46a03fb2dab8808753ffacdbfea88495e74c85a28c5eefcf5f39c89", size = 58409, upload-time = "2026-04-30T19:32:18.271Z" },
 ]
 
 [[package]]
