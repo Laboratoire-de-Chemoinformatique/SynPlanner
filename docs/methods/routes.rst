@@ -48,32 +48,26 @@ you actually have.
 RouteCGR Deconvolution
 ======================
 
-``compose_route_cgr()`` builds a RouteCGR that carries the native per-step
-atom and bond labels required to reconstruct the mapped reaction sequence. No
-post-processing metadata attachment is required.
+Each detached route builds a RouteCGR with the per-step labels needed for
+deconvolution::
 
-.. code-block:: python
+    from synplan.chem.reaction.routes.representation import reactions_from_route_cgr
 
-    from synplan.chem.reaction.routes.representation import (
-        compose_route_cgr,
-        routes_dict_from_route_cgrs,
-    )
+    route = tree.routes()[0]
+    cgr = route.route_cgr()
+    restored_reactions = reactions_from_route_cgr(cgr)
 
-    composed = compose_route_cgr(tree, route_id, preserve_transient_bonds=True)
-    restored_reactions = routes_dict_from_route_cgrs({route_id: composed["cgr"]})
-
-RouteCGR composition assumes route-level atom mapping. The same atom-map number
-must refer to the same chemical atom throughout the route, and distinct atoms
-must not reuse the same map number. Independently mapped reaction steps with
-local atom numbering are not supported as direct input and may produce undefined
-composition or deconvolution behavior.
+The default verifies native atom origins before direct composition. Routes
+with local step numbering use route-level reconciliation. Pass
+``reconcile_atom_mapping=False`` to require verified native origins, or
+``True`` to force reconciliation.
 
 Deconvolution reconstructs ``ReactionContainer`` steps from labels stored on
 RouteCGR atoms and bonds. It does not promise exact planning-tree JSON, sibling
 ordering, UI metadata, or the original formatted mapped reaction SMILES. Those
 are serialization concerns outside the bare RouteCGR representation.
 
-For tests and debugging, ``compose_route_cgr(..., return_reactions_dict=True)``
+For tests and debugging, ``build_route_cgr(route, include_reactions=True)``
 can also return the composed per-step reactions eagerly, but this is deliberately
 not the default hot path.
 
@@ -87,9 +81,9 @@ local artifacts and should not be committed.
 Typed Route APIs
 ================
 
-``build_route_cgr()`` is the typed counterpart to ``compose_route_cgr()``. It
-returns a ``RouteCGRBuildResult`` with either the RouteCGR or a diagnostic; the
-older mapping-or-``None`` API remains available for compatibility.
+``build_route_cgr(route)`` returns a ``RouteCGRBuildResult`` with the graph
+or a diagnostic. For batches, pass ``{route_id: route}`` to
+``compose_all_route_cgrs`` to retain the source IDs.
 
 For route serialization, ``build_route_trees()`` returns a ``RouteExportResult``
 with all skipped-route diagnostics. ``make_json()`` retains the existing v1
