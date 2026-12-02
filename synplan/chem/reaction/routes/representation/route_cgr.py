@@ -360,7 +360,16 @@ def build_route_cgr(
     include_reactions: bool = False,
     reconcile_atom_mapping: bool | None = None,
 ) -> RouteCGRBuildResult:
-    """Compose a Route. Force reconciliation (True), require origins (False), or auto-select."""
+    """Compose a Route using the order of ``route.steps``.
+
+    Step labels start at 1. Deconvolution returns the corresponding reactions
+    at their zero-based route indices. Independent branches can therefore have
+    a different step order from the original search. Route depth follows the
+    producer-consumer links, with the final reaction at depth 1.
+
+    Set ``reconcile_atom_mapping`` to True to reconcile maps, False to require
+    verified atom origins, or None to select automatically.
+    """
     from synplan.chem.reaction.routes.route import Route
 
     if not isinstance(route, Route):

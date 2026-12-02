@@ -3,6 +3,7 @@ from chython import smiles
 from chython.containers import ReactionContainer
 from chython.containers.bonds import DynamicBond
 
+from synplan.chem.reaction.reactor import ATOM_ORIGINS_META
 from synplan.chem.reaction.routes.io import (
     read_routes_json,
 )
@@ -10,6 +11,7 @@ from synplan.chem.reaction.routes.representation import (
     build_route_cgr,
     compose_all_route_cgrs,
     compose_sb_cgr,
+    reactions_from_route_cgr,
     routes_dict_from_route_cgrs,
 )
 from synplan.chem.reaction.routes.representation.container import RouteCGRContainer
@@ -95,18 +97,28 @@ def test_compose_route_cgr_preserves_transient_bonds_by_default():
     assert bond.p_order is None
 
 
-def test_compose_route_cgr_route_order_uses_route_depth_for_convergent_route():
-    routes = {
-        1: {
-            0: smiles("[CH3:1].[CH3:2][Cl:10]>>[CH3:1][CH3:2].[ClH:10]"),
-            1: smiles("[CH3:3].[CH3:4][Cl:11]>>[CH3:3][CH3:4].[ClH:11]"),
-            2: smiles(
-                "[CH3:1][CH3:2].[CH3:3][CH3:4]>>[CH3:1][CH2:2][CH2:3][CH3:4].[ClH:12]"
-            ),
-        }
-    }
+@pytest.mark.parametrize(
+    "reconcile_atom_mapping", [True, False], ids=["reconciled", "direct"]
+)
+def test_convergent_route_cgr_numbers_reactions_in_route_step_order(
+    reconcile_atom_mapping,
+):
+    left = smiles("[CH4:1].[CH3:2][Cl:10]>>[CH3:1][CH3:2].[ClH:10]")
+    right = smiles("[CH4:3].[CH3:4][Br:11]>>[CH3:3][CH3:4].[BrH:11]")
+    coupling = smiles("[CH3:1][CH3:2].[CH3:3][CH3:4]>>[CH3:1][CH2:2][CH2:3][CH3:4]")
 
-    route_cgr = Route.from_reactions(tuple(routes[1].values())).route_cgr()
+    # Supply the right preparation first. The coupling consumes the left branch first.
+    route = Route.from_reactions([right, left, coupling])
+    expected = [format(step.reaction, "m") for step in route.steps]
+    assert expected == [format(reaction, "m") for reaction in (left, right, coupling)]
+    if not reconcile_atom_mapping:
+        for step in route.steps:
+            for molecule in step.reaction.molecules():
+                molecule.meta[ATOM_ORIGINS_META] = {n: n for n in molecule}
+
+    route_cgr = route.route_cgr(reconcile_atom_mapping=reconcile_atom_mapping)
+    restored = reactions_from_route_cgr(route_cgr)
+    assert {i: format(r, "m") for i, r in restored.items()} == dict(enumerate(expected))
 
     assert route_cgr.bond(2, 3).route_order == 1
     assert route_cgr.bond(1, 2).route_order == 2
