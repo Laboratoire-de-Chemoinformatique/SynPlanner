@@ -307,7 +307,7 @@ def test_complete_family_route_stock_record_and_cgr_roundtrip(text, tmp_path):
     if "@" in text:  # Chython draws both tetrahedral and allene stereo as wedges.
         assert ' Z"' in page or 'data-stereo="hashed"' in page
     assert [format(step.reaction, "m") for step in restored] == before
-    cgr = build_route_cgr({0: route.reactions_dict}, 0, include_reactions=True).cgr
+    cgr = build_route_cgr(route, include_reactions=True).cgr
     for variant in (cgr, cgr.copy(), pickle.loads(pickle.dumps(cgr))):
         steps = reactions_from_route_cgr(variant)
         assert str(steps[0].products[0]) == str(route.target)

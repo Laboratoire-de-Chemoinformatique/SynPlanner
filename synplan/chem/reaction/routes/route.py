@@ -188,6 +188,7 @@ class Route:
     provenance: RouteProvenance | None = None
     stereo: dict[str, Any] | None = None
     assessment: dict[str, Any] | None = None
+    atom_mapping_contract: str | None = None
 
     def __post_init__(self) -> None:
         if not self.steps:
@@ -219,11 +220,13 @@ class Route:
         except ValueError:
             # Old records and curated rules have no policy probability.
             likelihood = None
+        reconstructed = getattr(tree.nodes[node_id], "reconstructed_route", None)
         steps = tuple(
-            # one product per step by construction: the precursor being expanded
             Step(
                 reaction,
-                reaction.products[0],
+                reconstructed.steps[index].product
+                if reconstructed is not None
+                else reaction.products[0],
                 _origin(metadata.get(index, {})),
                 forward_prediction=deepcopy(
                     metadata.get(index, {}).get("meta", {}).get("forward_prediction")
@@ -233,6 +236,7 @@ class Route:
         )
         route = cls(
             steps=steps,
+            atom_mapping_contract=getattr(tree, "atom_mapping_contract", None),
             unresolved=frozenset(
                 molecule_key(precursor.molecule)
                 for precursor in tree.nodes[node_id].precursors_to_expand
@@ -273,6 +277,43 @@ class Route:
             route.stereo["search_mode"] = "off"
             route.stereo["basis"] = "connectivity_only"
         return route
+
+    @classmethod
+    def from_reactions(cls, reactions: Sequence[ReactionContainer]) -> Route:
+        """Link a flat reaction sequence in synthetic order.
+
+        A CSV has no designated target field, so the first product of its final
+        step is the target. For other steps, the consuming reactant identifies
+        the product. Atom-map overlap distinguishes repeated intermediates.
+        """
+        from synplan.chem.reaction.routes.io.json import align_linked_product
+
+        steps = []
+        available = []
+        for original in reversed(reactions):
+            reaction = original.copy()
+            if steps:
+                matches = [
+                    (len(set(product) & set(consumer)), index, product)
+                    for product in reaction.products
+                    for index, consumer in enumerate(available)
+                    if product == consumer
+                ]
+                if not matches:
+                    raise ValueError(f"No consuming step for products of {reaction}")
+                overlap, index, product = max(matches, key=lambda item: item[0])
+                if sum(score == overlap for score, _, _ in matches) > 1:
+                    raise ValueError(
+                        f"Ambiguous consuming step for products of {reaction}"
+                    )
+                consumer = available.pop(index)
+                align_linked_product(reaction, product, consumer)
+                product = consumer
+            else:
+                product = reaction.products[0]
+            steps.append(Step(reaction, product))
+            available.extend(reaction.reactants)
+        return cls(tuple(reversed(steps)))
 
     @classmethod
     def from_json(cls, route_json: RouteNode) -> Route:
@@ -619,22 +660,25 @@ class Route:
             a RouteCGR, or the per-step-local numbering fuses distinct atoms.
         """
 
+        reactions = self.reconciled_reactions() if reconcile_atom_mapping else None
+        return self._to_json(reactions)
+
+    def reconciled_reactions(self):
+        """Return aligned steps for mapped CSV or JSON export."""
+        result = build_route_cgr(
+            self, include_reactions=True, reconcile_atom_mapping=True
+        )
+        if not result.ok:
+            raise _composition_error(result)
+        return result.reactions_dict
+
+    def _to_json(self, reactions):
         stock = frozenset(molecule_key(leaf) for leaf in self.leaves())
         stock -= self.unresolved
         target = self.target
 
-        if reconcile_atom_mapping:
-            result = build_route_cgr(
-                {0: self.reactions_dict}, 0, include_reactions=True
-            )
-            if not result.ok:
-                raise _composition_error(result)
-            reactions = dict(result.reactions_dict)
-            # Composition rewrites every step: it renumbers them onto one atom
-            # numbering and hands back the by-products the search's steps left
-            # out. Neither the objects nor the numbering survive, so the link
-            # falls back to spelling, the way a route read out of a file is
-            # linked -- an earlier step that makes what this one consumes.
+        if reactions is not None:
+            # Reconciled intermediates share route-wide atom IDs across steps.
             products = {}
             for index, step in enumerate(self.steps):
                 composed = next(
@@ -648,25 +692,13 @@ class Route:
             target = products[root_step(self.steps)]
 
             def source_of(mol: MoleculeContainer, consumer: int | None):
-                """Which earlier step makes ``mol`` -- by the atoms they share.
-
-                Composition numbers every step onto one graph, so the step whose
-                product is built from these atoms is the one that made it. Two
-                steps making the same molecule are still two steps, and spelling
-                could not tell them apart.
-                """
-                atoms = frozenset(mol)
-                shared, index = max(
-                    (
-                        (len(atoms & frozenset(product)), earlier)
-                        for earlier, product in products.items()
-                        if consumer is None or earlier < consumer
-                    ),
-                    default=(0, None),
-                )
-                if not shared:
-                    return None
-                return index, reactions[index], products[index]
+                for index in reversed(
+                    range(len(self.steps) if consumer is None else consumer)
+                ):
+                    product = products[index]
+                    if set(product) == set(mol) and product == mol:
+                        return index, reactions[index], product
+                return None
         else:
             reactions = self.reactions_dict
             made = steps_by_product(self.steps)
@@ -719,7 +751,12 @@ class Route:
     # representation
     # ------------------------------------------------------------------
 
-    def route_cgr(self, preserve_transient_bonds: bool = True) -> RouteCGRContainer:
+    def route_cgr(
+        self,
+        preserve_transient_bonds: bool = True,
+        *,
+        reconcile_atom_mapping: bool | None = None,
+    ) -> RouteCGRContainer:
         """Compose the route's condensed graph.
 
         The container draws itself (``.depict()``), hashes (``route_cgr_hash``),
@@ -731,7 +768,11 @@ class Route:
             ``build_route_cgr`` themselves.
         """
 
-        result = build_route_cgr({0: self.reactions_dict}, 0, preserve_transient_bonds)
+        result = build_route_cgr(
+            self,
+            preserve_transient_bonds,
+            reconcile_atom_mapping=reconcile_atom_mapping,
+        )
         if not result.ok:
             raise _composition_error(result)
         return result.cgr

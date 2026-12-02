@@ -7,6 +7,7 @@ from synplan.chem.reaction.routes.io.json import (
     make_json,
     read_route_tree,
     read_routes_json,
+    routes_from_json,
     write_routes_json,
 )
 from synplan.chem.reaction.routes.io.tree import (
@@ -23,6 +24,7 @@ __all__ = [
     "read_route_tree",
     "read_routes_csv",
     "read_routes_json",
+    "routes_from_json",
     "write_routes_csv",
     "write_routes_json",
 ]

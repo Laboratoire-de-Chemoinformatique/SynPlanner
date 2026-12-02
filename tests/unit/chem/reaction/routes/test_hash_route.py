@@ -1,7 +1,6 @@
 import pytest
 from chython import smiles
 
-from synplan.chem.reaction.routes.representation import compose_route_cgr
 from synplan.chem.reaction.routes.representation.hash import (
     HASH_SCHEMA,
     compare_route_cgr_dicts,
@@ -12,6 +11,7 @@ from synplan.chem.reaction.routes.representation.hash import (
     route_cgrs_equal,
     route_order_variant_sets,
 )
+from synplan.chem.reaction.routes.route import Route
 
 
 class _Atom:
@@ -53,7 +53,9 @@ def _transient_route_cgr():
             1: smiles("[CH3:1][CH3:2]>>[CH4:1]"),
         }
     }
-    return compose_route_cgr(routes, 1, preserve_transient_bonds=True)["cgr"]
+    return Route.from_reactions(tuple(routes[1].values())).route_cgr(
+        preserve_transient_bonds=True
+    )
 
 
 def test_route_cgr_hash_ignores_atom_map_numbering():
@@ -71,8 +73,12 @@ def test_route_cgr_hash_includes_transient_bonds():
             1: smiles("[CH3:1][CH3:2]>>[CH4:1]"),
         }
     }
-    default_cgr = compose_route_cgr(routes, 1, preserve_transient_bonds=False)["cgr"]
-    transient_cgr = compose_route_cgr(routes, 1, preserve_transient_bonds=True)["cgr"]
+    default_cgr = Route.from_reactions(tuple(routes[1].values())).route_cgr(
+        preserve_transient_bonds=False
+    )
+    transient_cgr = Route.from_reactions(tuple(routes[1].values())).route_cgr(
+        preserve_transient_bonds=True
+    )
 
     assert route_cgr_hash(default_cgr) != route_cgr_hash(transient_cgr)
 

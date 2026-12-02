@@ -6,7 +6,7 @@ from synplan.chem.reaction.routes.clustering import (
     cluster_routes,
     subcluster_all_clusters,
 )
-from synplan.chem.reaction.routes.io import read_routes_json
+from synplan.chem.reaction.routes.io import read_routes_json, routes_from_json
 from synplan.chem.reaction.routes.representation import (
     compose_all_route_cgrs,
     compose_all_sb_cgrs,
@@ -37,7 +37,7 @@ def route_fixture_path(route_fixture_name):
 @pytest.fixture(scope="module")
 def fixture_routes_dict(route_fixture_path):
     """Load deterministic route fixture data as {route_id: {step_id: Reaction}}."""
-    routes = read_routes_json(route_fixture_path, to_dict=True)
+    routes = routes_from_json(read_routes_json(route_fixture_path), skip_invalid=True)
     assert routes, "Route fixture should contain at least one route"
     return routes
 
@@ -90,7 +90,7 @@ def build_route_fixture_clustering(route_fixture_name):
     fixture_path = ROUTE_FIXTURES[route_fixture_name]
     assert fixture_path.exists(), f"Test data missing: {fixture_path}"
 
-    routes = read_routes_json(fixture_path, to_dict=True)
+    routes = routes_from_json(read_routes_json(fixture_path), skip_invalid=True)
     assert routes, "Route fixture should contain at least one route"
 
     route_cgrs = compose_all_route_cgrs(routes)

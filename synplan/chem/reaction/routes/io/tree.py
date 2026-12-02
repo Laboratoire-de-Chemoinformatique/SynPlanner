@@ -1,32 +1,32 @@
-"""Tree-to-route export adapters kept separate from JSON/CSV codecs."""
+"""Export adapters at the boundary between search trees and detached routes."""
 
-from __future__ import annotations
+import json
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from synplan.mcts.tree import Tree
+from synplan.chem.reaction.routes.contracts import RouteExportResult
 
 
-def export_tree_to_json(tree: Tree, file_path: str, route_id=None):
-    """Export a retrosynthetic search tree directly to route JSON."""
+def routes_by_node(tree, route_id=None):
+    """Detach winning routes under their terminal node IDs, or select one node."""
+    from synplan.chem.reaction.routes.route import Route
 
-    from synplan.chem.reaction.routes.io import write_routes_json
-    from synplan.chem.reaction.routes.representation import extract_reactions
-
-    routes_dict = extract_reactions(tree, route_id)
-    if routes_dict is None:
-        raise ValueError("Failed to extract reactions for the specified route_id.")
-    return write_routes_json(routes_dict, file_path, tree=tree)
+    ids = sorted(set(tree.winning_nodes)) if route_id is None else [route_id]
+    return {i: Route.from_tree(tree, i) for i in ids}
 
 
-def export_tree_to_csv(tree: Tree, file_path: str = "routes.csv", route_id=None):
-    """Export a retrosynthetic search tree directly to route CSV."""
+def export_tree_to_json(tree, file_path: str, route_id=None):
+    docs = {i: route.to_json() for i, route in routes_by_node(tree, route_id).items()}
+    with open(file_path, "w") as file:
+        json.dump(docs, file, indent=2)
+    return RouteExportResult(routes=docs, diagnostics=())
 
+
+def export_tree_to_csv(tree, file_path: str = "routes.csv", route_id=None):
     from synplan.chem.reaction.routes.io import write_routes_csv
-    from synplan.chem.reaction.routes.representation import extract_reactions
 
-    routes_dict = extract_reactions(tree, route_id)
-    if routes_dict is None:
-        raise ValueError("Failed to extract reactions for the specified route_id.")
-    return write_routes_csv(routes_dict, file_path)
+    return write_routes_csv(
+        {
+            i: route.reactions_dict
+            for i, route in routes_by_node(tree, route_id).items()
+        },
+        file_path,
+    )

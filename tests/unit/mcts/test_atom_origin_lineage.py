@@ -139,8 +139,7 @@ def test_native_search_record_round_trip_retains_direct_composition(tmp_path):
     record_path = write_search_record(tree, tmp_path / "native-search.json")
     raw = json.loads(record_path.read_text())
     record = read_search_record(record_path)
-    route_id = record.winning_nodes[0]
-    result = build_route_cgr(record, route_id, reconcile_atom_mapping=False)
+    result = build_route_cgr(record.routes()[0], reconcile_atom_mapping=False)
 
     assert record.atom_mapping_contract == ROUTE_ATOM_MAPPING_CONTRACT
     assert all(

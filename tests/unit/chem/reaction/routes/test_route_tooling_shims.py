@@ -37,7 +37,7 @@ def test_main_branch_visualisation_path_reexports_helpers():
 def test_visualisation_accepts_legacy_cgr_wrapper():
     from chython import smiles
 
-    from synplan.chem.reaction.routes.representation import compose_route_cgr
+    from synplan.chem.reaction.routes.route import Route
     from synplan.chem.reaction.routes.visualisation import cgr_display
 
     routes = {
@@ -45,7 +45,7 @@ def test_visualisation_accepts_legacy_cgr_wrapper():
             0: smiles("[CH3:1].[CH3:2][Cl:3]>>[CH3:1][CH3:2].[ClH:3]"),
         }
     }
-    cgr = compose_route_cgr(routes, 1)["cgr"]
+    cgr = Route.from_reactions(tuple(routes[1].values())).route_cgr()
 
     svg = cgr_display({"cgr": cgr})
     assert "<svg" in svg

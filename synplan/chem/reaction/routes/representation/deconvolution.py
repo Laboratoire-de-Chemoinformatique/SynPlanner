@@ -19,7 +19,7 @@ def _step_ids(route_cgr: CGRContainer) -> list[int]:
     if not steps:
         raise ValueError(
             "RouteCGR does not carry native deconvolution labels. "
-            "Build it with compose_route_cgr(..., preserve_transient_bonds=True)."
+            "Build it with route.route_cgr(preserve_transient_bonds=True)."
         )
     return sorted(int(step) for step in steps)
 
