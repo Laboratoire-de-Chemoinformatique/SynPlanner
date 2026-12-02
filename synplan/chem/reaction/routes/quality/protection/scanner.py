@@ -139,7 +139,7 @@ class RouteScanner:
            in the incompatibility matrix.
 
         :param route: A dict mapping step_id -> ReactionContainer, as
-            returned by ``extract_reactions()`` in
+            keyed by route and step ID in
             ``synplan.chem.reaction.routes.representation``.
         :return: Tuple of (interactions, halogen_count) where interactions
             is a list of CompetingInteraction objects and halogen_count is

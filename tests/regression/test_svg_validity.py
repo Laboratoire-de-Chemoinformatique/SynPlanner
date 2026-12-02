@@ -103,7 +103,7 @@ def test_cgr_depiction_renders_none_none_dynamic_bond_blue(transient_route_cgr):
 def transient_route_cgr():
     from chython import smiles
 
-    from synplan.chem.reaction.routes.representation import compose_route_cgr
+    from synplan.chem.reaction.routes.route import Route
 
     routes = {
         1: {
@@ -111,7 +111,9 @@ def transient_route_cgr():
             1: smiles("[CH3:1][CH3:2]>>[CH4:1]"),
         }
     }
-    return compose_route_cgr(routes, 1, preserve_transient_bonds=True)["cgr"]
+    return Route.from_reactions(tuple(routes[1].values())).route_cgr(
+        preserve_transient_bonds=True
+    )
 
 
 def _route_cgr_renderer_attrs(route_cls):

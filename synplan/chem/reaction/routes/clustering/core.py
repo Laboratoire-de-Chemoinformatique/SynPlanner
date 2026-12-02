@@ -4,9 +4,9 @@ from chython.containers import CGRContainer
 from tqdm.auto import tqdm
 
 from synplan.chem.reaction.routes.io import (
-    make_dict,
     read_routes_csv,
     read_routes_json,
+    routes_from_json,
 )
 from synplan.chem.reaction.routes.representation import (
     compose_all_route_cgrs,
@@ -35,7 +35,7 @@ def cluster_route_from_csv(routes_file: str):
                 representing the identified clusters. The exact type depends on
                 the implementation of the `cluster_routes` function.
     """
-    routes_dict = read_routes_csv(routes_file)
+    routes_dict = read_routes_csv(routes_file, as_routes=True)
     route_cgrs_dict = compose_all_route_cgrs(routes_dict)
     sb_cgrs_dict = compose_all_sb_cgrs(route_cgrs_dict)
     clusters = cluster_routes(sb_cgrs_dict, use_strat=False)
@@ -63,7 +63,7 @@ def cluster_route_from_json(routes_file: str):
                 the implementation of the `cluster_routes` function.
     """
     routes_json = read_routes_json(routes_file)
-    routes_dict = make_dict(routes_json)
+    routes_dict = routes_from_json(routes_json, skip_invalid=True)
     route_cgrs_dict = compose_all_route_cgrs(routes_dict)
     sb_cgrs_dict = compose_all_sb_cgrs(route_cgrs_dict)
     clusters = cluster_routes(sb_cgrs_dict, use_strat=False)

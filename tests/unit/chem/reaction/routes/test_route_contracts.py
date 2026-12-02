@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import csv
 import json
-import warnings
 
 import pytest
 from chython import smiles
 
-from synplan.chem.reaction.reactor import ROUTE_ATOM_MAPPING_CONTRACT
 from synplan.chem.reaction.routes.clustering.subclustering import (
     post_process_subcluster,
 )
@@ -24,9 +22,9 @@ from synplan.chem.reaction.routes.io import (
 )
 from synplan.chem.reaction.routes.representation import (
     build_route_cgr,
-    compose_route_cgr,
 )
 from synplan.chem.reaction.routes.representation.state import bond_key
+from synplan.chem.reaction.routes.route import Route
 
 
 def _routes():
@@ -34,26 +32,21 @@ def _routes():
 
 
 def test_build_route_cgr_exposes_typed_result_and_legacy_adapter():
-    result = build_route_cgr(_routes(), 1, include_reactions=True)
+    result = build_route_cgr(
+        Route.from_reactions(tuple(_routes()[1].values())), include_reactions=True
+    )
 
     assert result.ok
     assert result.cgr is not None
     assert result.reactions_dict is not None
     assert result.as_legacy_dict(include_reactions=True)["cgr"] == result.cgr
-    assert compose_route_cgr(_routes(), 1)["cgr"] == result.cgr
+    assert Route.from_reactions(tuple(_routes()[1].values())).route_cgr() == result.cgr
 
 
-def test_build_route_cgr_reports_tree_composition_failure():
-    class BrokenTree:
-        def synthesis_route(self, route_id):
-            raise ValueError(f"missing route {route_id}")
-
-    result = build_route_cgr(BrokenTree(), 3)
-
-    assert not result.ok
-    assert result.diagnostic is not None
-    assert result.diagnostic.route_id == 3
-    assert result.diagnostic.stage == "route_cgr_composition"
+@pytest.mark.parametrize("old_input", [object(), _routes()])
+def test_builder_requires_a_detached_route(old_input):
+    with pytest.raises(TypeError, match="requires a Route"):
+        build_route_cgr(old_input)
 
 
 def test_route_tree_diagnostics_and_strict_mode(monkeypatch, tmp_path):
@@ -106,17 +99,6 @@ def test_bond_key_is_order_independent_and_shared():
     assert bond_key(3, 7) == (3, 7)
 
 
-def test_root_legacy_helper_warns_and_stays_available():
-    import synplan.chem.reaction.routes as routes
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        helper = routes.get_clean_mapping
-
-    assert callable(helper)
-    assert any(issubclass(item.category, DeprecationWarning) for item in caught)
-
-
 def test_post_process_subcluster_does_not_mutate_completed_mapping():
     subgroup = {"post_processed": True, "routes_data": {}}
 
@@ -126,13 +108,12 @@ def test_post_process_subcluster_does_not_mutate_completed_mapping():
     assert result is not subgroup
 
 
-@pytest.mark.parametrize("mapping_contract", [None, ROUTE_ATOM_MAPPING_CONTRACT])
-def test_route_composition_does_not_hide_coding_errors(mapping_contract):
-    class BrokenTree:
-        def synthesis_route(self, route_id):
-            raise AttributeError("broken implementation")
+def test_route_composition_does_not_hide_coding_errors(monkeypatch):
+    def broken(*args, **kwargs):
+        raise AttributeError("broken implementation")
 
-    tree = BrokenTree()
-    tree.atom_mapping_contract = mapping_contract
+    monkeypatch.setattr(
+        "synplan.chem.reaction.routes.representation.route_cgr._fold_route", broken
+    )
     with pytest.raises(AttributeError, match="broken implementation"):
-        build_route_cgr(tree, 3)
+        build_route_cgr(Route.from_reactions(tuple(_routes()[1].values())))

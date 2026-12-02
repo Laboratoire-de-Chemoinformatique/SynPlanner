@@ -91,10 +91,10 @@ assert unexpected == [], unexpected
 
 def test_route_package_lazy_root_exports_still_work():
     code = """
-from synplan.chem.reaction.routes import RouteScorer, compose_route_cgr
+from synplan.chem.reaction.routes import RouteScorer, build_route_cgr
 
 assert RouteScorer.__name__ == 'RouteScorer'
-assert compose_route_cgr.__name__ == 'compose_route_cgr'
+assert build_route_cgr.__name__ == 'build_route_cgr'
 """
     _run_fresh_process(code)
 
