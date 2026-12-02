@@ -31,10 +31,10 @@ view keeps production policy tensors identical to baseline tensors.
 RouteCGR modes
 --------------
 
-``build_route_cgr`` and the composition adapters accept the keyword-only
+``build_route_cgr`` and ``Route.route_cgr()`` accept the keyword-only
 ``reconcile_atom_mapping`` argument:
 
-* ``True`` forces legacy structural reconciliation;
+* ``True`` reconciles local maps along the route’s producer–consumer links;
 * ``False`` requires complete origin metadata and performs direct folding;
 * ``None`` selects direct folding for native provenance and legacy folding for
   old or imported routes. An automatic direct failure warns and falls back once.

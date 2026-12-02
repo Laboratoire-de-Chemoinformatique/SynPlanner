@@ -242,6 +242,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.8.1]
 
+### Changed
+
+- RouteCGR composition now takes detached `Route` objects. Use
+  `route.route_cgr()` in place of `compose_route_cgr(tree, node_id)`, or
+  `build_route_cgr(route)` for diagnostics. Batch composition takes a mapping
+  of route IDs to routes. For raw steps use `route.reactions_dict`.
+
 ### Added
 
 - Opt in to route-consistent atom mapping during retrosynthetic search with
