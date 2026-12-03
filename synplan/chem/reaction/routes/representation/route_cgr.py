@@ -6,7 +6,7 @@ import logging
 from itertools import chain, count
 from typing import TYPE_CHECKING
 
-from chython.containers import CGRContainer, ReactionContainer
+from chython.containers import CGRContainer
 
 from synplan.chem.reaction.reactor import (
     ATOM_ORIGINS_META,
@@ -18,6 +18,9 @@ from synplan.chem.reaction.routes.contracts import (
 )
 from synplan.chem.reaction.routes.representation.container import (
     enable_route_cgr_container,
+)
+from synplan.chem.reaction.routes.representation.deconvolution import (
+    reaction_from_step_cgr,
 )
 from synplan.chem.reaction.routes.representation.state import (
     RouteDynamicBond,
@@ -75,7 +78,19 @@ def _bond_step_state(bond):
     return (bond.order, bond.p_order)
 
 
+def _aromatic_n_hydrogens(molecules):
+    return {
+        n: atom.implicit_hydrogens
+        for molecule in molecules
+        for n, atom in molecule.atoms()
+        if atom.atomic_number == 7
+        and atom.hybridization == 4  # aromatic in Chython
+        and atom.implicit_hydrogens is not None
+    }
+
+
 def _record_deconvolution_labels(
+    reaction,
     cgr,
     route_step_order,
     atom_step_states,
@@ -83,15 +98,19 @@ def _record_deconvolution_labels(
 ):
     """Collect per-step CGR states needed for native RouteCGR deconvolution."""
 
+    # Chython includes unchanged reagents on both sides of the raw reconstruction.
+    before = _aromatic_n_hydrogens(chain(reaction.reactants, reaction.reagents))
+    after = _aromatic_n_hydrogens(chain(reaction.products, reaction.reagents))
+    hydrogens = {n: (before.get(n), after.get(n)) for n in before.keys() | after.keys()}
     for atom_num, atom in cgr.atoms():
-        atom_step_states.setdefault(atom_num, {})[route_step_order] = _atom_step_state(
-            atom
-        )
+        state = _atom_step_state(atom) + hydrogens.get(atom_num, ())
+        atom_step_states.setdefault(atom_num, {})[route_step_order] = state
 
     for atom1, atom2, bond in cgr.bonds():
         bond_step_states.setdefault(bond_key(atom1, atom2), {})[route_step_order] = (
             _bond_step_state(bond)
         )
+    return hydrogens
 
 
 def _apply_route_orders(
@@ -323,11 +342,15 @@ def _fold_route(route, reactions, preserve_transient_bonds, include_reactions):
         step = index + 1
         if preserve_stereo:
             stereo_steps[str(step)] = snapshot(reaction, cgr)
+        hydrogens = _record_deconvolution_labels(
+            reaction, cgr, step, atom_states, bond_states
+        )
         if kept is not None:
             kept[index] = (
-                reaction.copy() if preserve_stereo else ReactionContainer.from_cgr(cgr)
+                reaction.copy()
+                if preserve_stereo
+                else reaction_from_step_cgr(cgr, hydrogens)
             )
-        _record_deconvolution_labels(cgr, step, atom_states, bond_states)
         _record_route_orders(
             cgr, depths[index], step, bond_depths, atom_depths, bond_steps, atom_steps
         )

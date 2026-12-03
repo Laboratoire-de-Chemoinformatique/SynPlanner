@@ -336,6 +336,52 @@ def test_single_step_route_cgr_deconvolves_to_mapped_reaction():
     assert _reaction_atom_maps(restored[1][0]) == _reaction_atom_maps(expected)
 
 
+def test_raw_deconvolution_preserves_aromatic_n_hydrogens_per_side_and_step():
+    chloropyrazole = "[nH:1]1[n:2][c:3]([Cl:6])[cH:4][cH:5]1"
+    intermediate = "[n:1]1[nH:2][cH:3][cH:4][cH:5]1"
+    target = "[nH:1]1[n:2][cH:3][cH:4][cH:5]1"
+    route = Route.from_reactions(
+        [
+            smiles(f"{chloropyrazole}>>{intermediate}"),
+            smiles(f"{intermediate}>>{target}"),
+        ]
+    )
+    result = build_route_cgr(route, include_reactions=True)
+    assert result.ok
+    cgr = result.cgr
+    assert len(cgr.atom(3).route_atom_step_states[1]) == 4  # aromatic carbon
+    restored = reactions_from_route_cgr(cgr)
+    for step, reaction in restored.items():
+        assert format(result.reactions_dict[step], "m") == format(reaction, "m")
+
+    def nitrogen_hydrogens(side):
+        ring = next(mol for mol in side if mol.has_atom(1))
+        return ring.atom(1).implicit_hydrogens, ring.atom(2).implicit_hydrogens
+
+    assert nitrogen_hydrogens(restored[0].reactants) == (1, 0)
+    assert nitrogen_hydrogens(restored[0].products) == (0, 1)
+    assert nitrogen_hydrogens(restored[1].reactants) == (0, 1)
+    assert nitrogen_hydrogens(restored[1].products) == (1, 0)
+    assert any(format(m, "m") == "[ClH:6]" for m in restored[0].products)
+
+    rebuilt = Route.from_routecgr(cgr)
+    assert len(rebuilt.steps[0].reaction.products) == 1
+    assert nitrogen_hydrogens([rebuilt.target]) == (1, 0)
+
+
+def test_raw_deconvolution_reads_legacy_four_field_atom_states():
+    reaction = smiles(
+        "[nH:1]1[n:2][cH:3][cH:4][cH:5]1>>[n:1]1[nH:2][cH:3][cH:4][cH:5]1"
+    )
+    route_cgr = Route.from_reactions([reaction]).route_cgr()
+    for _, atom in route_cgr.atoms():
+        atom.route_atom_step_states[1] = atom.route_atom_step_states[1][:4]
+
+    restored = reactions_from_route_cgr(route_cgr)[0]
+    legacy = ReactionContainer.from_cgr(reaction.compose())
+    assert format(restored, "m") == format(legacy, "m")
+
+
 def test_multi_step_route_cgr_deconvolves_composed_reaction_atom_maps(
     imported_route,
 ):

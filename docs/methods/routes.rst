@@ -62,6 +62,10 @@ of the designated target. For example, an intermediate bearing a protecting
 group stays intact, while detached chloride is omitted from the products. All
 reactants of retained steps are kept. To inspect every decoded product,
 including leaving groups, use ``reactions_from_route_cgr(cgr)`` instead.
+Newly composed graphs store known implicit hydrogen counts on aromatic
+nitrogens separately for each side of each step. This preserves the mapped
+hydrogen site during raw deconvolution. To recover this information for an
+older graph without these counts or a source snapshot, recompose the route.
 Older graphs with multiple final products and no target markers must be
 recomposed from the source route to identify the intended target.
 
