@@ -240,6 +240,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the ranking from position 35 down. Whether it changed a score at all depends on
   the tree.
 
+## [1.8.1]
+
+### Changed
+
+- RouteCGR composition now takes detached `Route` objects. Use
+  `route.route_cgr()` in place of `compose_route_cgr(tree, node_id)`, or
+  `build_route_cgr(route)` for diagnostics. Batch composition takes a mapping
+  of route IDs to routes. For raw steps use `route.reactions_dict`.
+
+### Added
+
+- Opt in to route-consistent atom mapping during retrosynthetic search with
+  `ReactorConfig(reconcile_mapping=True)`. Conserved atoms keep their map
+  numbers across steps. Newly introduced atoms and element or isotope
+  substitutions receive fresh identifiers across the branches of a route.
+  Native mapping has been validated with pruning disabled.
+- RouteCGR composition can use the atom origins recorded during search to
+  detect conflicting map numbers and compose a route directly. Set
+  `reconcile_atom_mapping=False` to require verified origins or `True` to
+  force route-level remapping. The default selects direct composition for
+  native routes and reconciles older records and imported route JSON.
+- Search-record schema 6 saves atom origins and each node's highest allocated
+  map and origin IDs so native routes can be composed directly after reload.
+  The reader also accepts schemas 1 through 5.
+
+### Fixed
+
+- Native mapping retains the atom origins from both ions when they form a
+  single salt, allowing provenance checks to succeed at the next search step.
+
 ## [1.8.0]
 
 ### Added

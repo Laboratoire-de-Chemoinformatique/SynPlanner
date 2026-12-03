@@ -19,10 +19,9 @@ from synplan.chem.reaction import CanonicalRetroReactor
 from synplan.chem.reaction.routes.io import (
     make_json,
     write_routes_csv,
-    write_routes_json,
 )
+from synplan.chem.reaction.routes.io.tree import routes_by_node
 from synplan.chem.reaction.routes.quality.scorer import RouteScorer
-from synplan.chem.reaction.routes.representation import extract_reactions
 from synplan.chem.utils import mol_from_smiles
 from synplan.mcts.config import CombinedPolicyConfig
 from synplan.mcts.forward import ForwardValidationError, load_forward_validation
@@ -103,13 +102,13 @@ def build_target_routes(tree, reactions: dict | None = None) -> list[dict]:
     reshaped). Returns ``[]`` when the tree has no winning nodes.
 
     :param tree: A completed :class:`~synplan.mcts.tree.Tree`.
-    :param reactions: Optional precomputed ``extract_reactions(tree)`` result to
+    :param reactions: Optional precomputed step mapping to
         avoid a second tree traversal. When ``None`` it is computed here.
     """
     if not bool(tree.winning_nodes):
         return []
     if reactions is None:
-        reactions = extract_reactions(tree)
+        return [r.to_json() for r in routes_by_node(tree).values()]
     return list(
         make_json(
             reactions,
@@ -203,7 +202,7 @@ def run_search(
         are accepted but never tried.
     :param reconcile_atom_mapping: If False (default), build the exported
         routes_dict directly from the tree (fast path, per-step-local atom
-        numbering). If True, use the slower ``compose_route_cgr`` path to give
+        numbering). If True, use the route reconciliation to give
         cross-step-reconciled atom-map numbering in the exported reactions.
     :param export_routes: When True, additionally emit the public route-export
         artifact (``routes_filename`` + ``manifest.json``) keyed by the
@@ -467,25 +466,32 @@ def run_search(
                     json.dump(extracted_routes, f)
 
                 # Save mapped reactions (CSV)
-                routes_dict = extract_reactions(
-                    tree, reconcile_atom_mapping=reconcile_atom_mapping
-                )
+                mapped_steps = {}
+                mapped_docs = {}
+                for route_id, route in routes_by_node(tree).items():
+                    try:
+                        aligned = (
+                            route.reconciled_reactions()
+                            if reconcile_atom_mapping
+                            else None
+                        )
+                        mapped_steps[route_id] = (
+                            aligned if aligned is not None else route.reactions_dict
+                        )
+                        mapped_docs[route_id] = route._to_json(aligned)
+                    except (ValueError, KeyError, IndexError) as error:
+                        logging.warning(
+                            "Could not export route %s: %s", route_id, error
+                        )
                 write_routes_csv(
-                    routes_dict, os.path.join(routes_folder, f"mapped_routes_{ti}.csv")
+                    mapped_steps, os.path.join(routes_folder, f"mapped_routes_{ti}.csv")
                 )
-
-                # save mapped reactions (JSON)
-                write_routes_json(
-                    routes_dict,
-                    os.path.join(routes_folder, f"mapped_routes_{ti}.json"),
-                    tree=tree,
-                )
-
-                # public route export (reuse extract_reactions result)
+                with open(
+                    os.path.join(routes_folder, f"mapped_routes_{ti}.json"), "w"
+                ) as file:
+                    json.dump(mapped_docs, file, indent=2)
                 if export_routes:
-                    exported_routes[export_key] = build_target_routes(
-                        tree, reactions=routes_dict
-                    )
+                    exported_routes[export_key] = list(mapped_docs.values())
 
             # save stats
             if tree.proposal_nodes:

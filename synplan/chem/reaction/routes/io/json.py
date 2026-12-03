@@ -132,6 +132,32 @@ class RouteRead(NamedTuple):
     uncanonical: int
 
 
+def align_linked_product(reaction, product, consumer):
+    """Align the whole producer step before sharing its consumer's molecule."""
+    from synplan.chem.utils import in_atom_order
+
+    if format(in_atom_order(product), "m") != format(in_atom_order(consumer), "m"):
+        from synplan.chem.reaction.routes.stereo import align_stereo
+        from synplan.chem.stereo import stereo_requirements
+
+        _, _, choices = align_stereo(
+            product, consumer, stereo_requirements(product), 256
+        )
+        mapping = max(choices, key=lambda match: sum(n == v for n, v in match.items()))
+        atoms = {n for mol in reaction.molecules() for n in mol}
+        occupied = set(mapping.values())
+        fresh = max(atoms | occupied) + 1
+        for n in sorted((atoms - mapping.keys()) & occupied):
+            mapping[n] = fresh
+            fresh += 1
+        for mol in reaction.molecules():
+            mol.remap({n: mapping[n] for n in mol if n in mapping})
+    reaction._products = tuple(
+        consumer if mol is product else mol for mol in reaction.products
+    )
+    reaction.flush_cache()
+
+
 def read_route_tree(route_json) -> RouteRead:
     """Read one v1 route tree into molecules, steps and stock verdicts.
 
@@ -162,7 +188,7 @@ def read_route_tree(route_json) -> RouteRead:
                 unresolved.append(reactant)
                 continue
             node = matches.popleft()
-            made = molecule(node)
+            made = molecule(node, reactant)
             if made is not None:
                 reactants[slot] = made
             elif not node.get("in_stock") and not node.get("assumed_trivial"):
@@ -187,7 +213,7 @@ def read_route_tree(route_json) -> RouteRead:
             )
         return product
 
-    def molecule(node):
+    def molecule(node, consumer=None):
         """The molecule this node stands for, or None when the file made none."""
         nonlocal uncanonical
         if not isinstance(node, dict):
@@ -207,9 +233,11 @@ def read_route_tree(route_json) -> RouteRead:
         reaction = read_smiles(source["smiles"])
         restore_reaction_metadata(reaction, source.get("meta"))
         uncanonical += _canonicalise(reaction)
-        link(reaction, source.get("children") or ())
-
         product = product_of(reaction, node)
+        if consumer is not None:
+            align_linked_product(reaction, product, consumer)
+            product = consumer
+        link(reaction, source.get("children") or ())
         steps.append(
             (reaction, product, {k: source[k] for k in _STEP_META_KEYS if k in source})
         )
@@ -312,6 +340,24 @@ def make_dict(routes_json):
     return routes_dict
 
 
+def routes_from_json(routes_json, *, skip_invalid=False):
+    """Detach JSON routes while preserving file IDs (or positions for lists)."""
+    from synplan.chem.reaction.routes.route import Route
+
+    items = (
+        routes_json.items() if isinstance(routes_json, dict) else enumerate(routes_json)
+    )
+    routes = {}
+    for i, doc in items:
+        try:
+            routes[int(i)] = Route.from_json(doc)
+        except ValueError as error:
+            if not skip_invalid:
+                raise
+            logger.warning("Skipping invalid route %s: %s", i, error)
+    return routes
+
+
 def read_routes_json(file_path="routes.json", to_dict=False, *, as_routes=False):
     """Read a v1 routes file: raw trees, ``{route: {step: Reaction}}``, or routes.
 
@@ -327,11 +373,10 @@ def read_routes_json(file_path="routes.json", to_dict=False, *, as_routes=False)
     if to_dict:
         return make_dict(routes_json)
     if as_routes:
-        # local: Route is built on this module, so it cannot be imported at the top
         from synplan.chem.reaction.routes.route import Route
 
-        trees = routes_json.values() if isinstance(routes_json, dict) else routes_json
-        return [Route.from_json(route_tree) for route_tree in trees]
+        docs = routes_json.values() if isinstance(routes_json, dict) else routes_json
+        return [Route.from_json(doc) for doc in docs]
     return routes_json
 
 

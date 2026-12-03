@@ -11,7 +11,7 @@ import pytest
     [
         (
             "synplan.chem.reaction_routes.route_cgr",
-            "compose_route_cgr",
+            "build_route_cgr",
             "synplan.chem.reaction.routes.representation.route_cgr",
         ),
         (

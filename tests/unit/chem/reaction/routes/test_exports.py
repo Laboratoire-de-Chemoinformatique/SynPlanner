@@ -9,10 +9,9 @@ from synplan.chem.reaction.routes.quality.protection.functional_groups import (
 )
 from synplan.chem.reaction.routes.quality.protection.scorer import CompetingSitesScore
 from synplan.chem.reaction.routes.representation import (
+    build_route_cgr,
     compose_all_route_cgrs,
-    compose_route_cgr,
     compose_sb_cgr,
-    extract_reactions,
 )
 from synplan.chem.reaction.routes.representation.hash import (
     BUCKET_HASH_SCHEMA,
@@ -49,7 +48,6 @@ def test_route_quality_exports_meaningful_helpers():
 
 
 def test_route_cgr_exports_meaningful_helpers():
-    assert compose_route_cgr.__name__ == "compose_route_cgr"
+    assert build_route_cgr.__name__ == "build_route_cgr"
     assert compose_sb_cgr.__name__ == "compose_sb_cgr"
     assert compose_all_route_cgrs.__name__ == "compose_all_route_cgrs"
-    assert extract_reactions.__name__ == "extract_reactions"

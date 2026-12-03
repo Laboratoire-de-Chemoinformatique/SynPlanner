@@ -12,8 +12,8 @@ from synplan.chem.reaction.routes.io.metadata import (
 )
 
 
-def read_routes_csv(file_path="routes.csv"):
-    """Read route reactions from a CSV file."""
+def read_routes_csv(file_path="routes.csv", *, as_routes=False):
+    """Read steps keyed by route ID, or linked Route objects with ``as_routes=True``."""
 
     routes_dict = {}
     with open(file_path, newline="") as csvfile:
@@ -31,6 +31,13 @@ def read_routes_csv(file_path="routes.csv"):
                 else:
                     restore_reaction_metadata(reaction, metadata)
             routes_dict.setdefault(route_id, {})[step_id] = reaction
+    if as_routes:
+        from synplan.chem.reaction.routes.route import Route
+
+        return {
+            rid: Route.from_reactions([steps[i] for i in sorted(steps)])
+            for rid, steps in routes_dict.items()
+        }
     return routes_dict
 
 

@@ -18,12 +18,11 @@ from synplan.chem.reaction.routes.clustering import (
     post_process_subgroup,
     subcluster_all_clusters,
 )
-from synplan.chem.reaction.routes.io import make_json
+from synplan.chem.reaction.routes.io.tree import routes_by_node
 from synplan.chem.reaction.routes.quality.scorer import ProtectionRouteScorer
 from synplan.chem.reaction.routes.representation import (
     compose_all_route_cgrs,
     compose_all_sb_cgrs,
-    extract_reactions,
 )
 from synplan.chem.reaction.routes.representation.depiction import (
     cgr_display,
@@ -622,7 +621,8 @@ def run_clustering_core():
                 return
 
             st.write("Calculating RouteCGRs...")
-            route_cgrs_dict = compose_all_route_cgrs(current_tree)
+            routes = routes_by_node(current_tree)
+            route_cgrs_dict = compose_all_route_cgrs(routes)
             st.write("Processing SB-CGRs...")
             sb_cgrs_dict = compose_all_sb_cgrs(route_cgrs_dict)
 
@@ -633,11 +633,10 @@ def run_clustering_core():
             st.session_state.route_cgrs_dict = route_cgrs_dict
             st.session_state.sb_cgrs_dict = sb_cgrs_dict
             st.write("Extracting reactions...")
-            st.session_state.reactions_dict = extract_reactions(current_tree)
-            st.session_state.route_json = make_json(
-                st.session_state.reactions_dict,
-                tree=current_tree,
-            )
+            st.session_state.reactions_dict = {
+                i: r.reactions_dict for i, r in routes.items()
+            }
+            st.session_state.route_json = {i: r.to_json() for i, r in routes.items()}
 
             if (
                 st.session_state.clusters is not None

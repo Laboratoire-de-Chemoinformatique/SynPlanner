@@ -24,45 +24,13 @@ _EXPORTS = {
         "synplan.chem.reaction.routes.representation.sb_cgr",
         "compose_all_sb_cgrs",
     ),
-    "compose_route_cgr": (
+    "build_route_cgr": (
         "synplan.chem.reaction.routes.representation.route_cgr",
-        "compose_route_cgr",
+        "build_route_cgr",
     ),
     "compose_sb_cgr": (
         "synplan.chem.reaction.routes.representation.sb_cgr",
         "compose_sb_cgr",
-    ),
-    "extract_reactions": (
-        "synplan.chem.reaction.routes.representation.route_cgr",
-        "extract_reactions",
-    ),
-    "find_next_atom_num": (
-        "synplan.chem.reaction.routes.representation.route_cgr",
-        "find_next_atom_num",
-    ),
-    "get_clean_mapping": (
-        "synplan.chem.reaction.routes.representation.route_cgr",
-        "get_clean_mapping",
-    ),
-    "get_leaving_groups": (
-        "synplan.chem.reaction.routes.representation.route_cgr",
-        "get_leaving_groups",
-    ),
-    "process_first_reaction": (
-        "synplan.chem.reaction.routes.representation.route_cgr",
-        "process_first_reaction",
-    ),
-    "process_target_blocks": (
-        "synplan.chem.reaction.routes.representation.route_cgr",
-        "process_target_blocks",
-    ),
-    "update_reaction_dict": (
-        "synplan.chem.reaction.routes.representation.route_cgr",
-        "update_reaction_dict",
-    ),
-    "validate_molecule_components": (
-        "synplan.chem.reaction.routes.representation.route_cgr",
-        "validate_molecule_components",
     ),
 }
 

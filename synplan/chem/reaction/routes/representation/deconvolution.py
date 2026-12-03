@@ -19,7 +19,7 @@ def _step_ids(route_cgr: CGRContainer) -> list[int]:
     if not steps:
         raise ValueError(
             "RouteCGR does not carry native deconvolution labels. "
-            "Build it with compose_route_cgr(..., preserve_transient_bonds=True)."
+            "Build it with route.route_cgr(preserve_transient_bonds=True)."
         )
     return sorted(int(step) for step in steps)
 
@@ -39,7 +39,9 @@ def _set_atom_state(
     cgr._p_radicals[atom_num] = p_is_radical
 
 
-def _step_cgr(route_cgr: CGRContainer, step: int) -> CGRContainer:
+def _step_cgr(
+    route_cgr: CGRContainer, step: int
+) -> tuple[CGRContainer, dict[int, tuple[int | None, int | None]]]:
     atom_nums = [
         atom_num
         for atom_num, atom in route_cgr.atoms()
@@ -50,9 +52,13 @@ def _step_cgr(route_cgr: CGRContainer, step: int) -> CGRContainer:
 
     step_cgr = route_cgr.substructure(atom_nums)
 
+    hydrogens = {}
     for atom_num in atom_nums:
         state = route_cgr.atom(atom_num).route_atom_step_states[step]
-        _set_atom_state(step_cgr, atom_num, state)
+        _set_atom_state(step_cgr, atom_num, state[:4])
+        # Historical states and atoms without hydrogen annotations have four fields.
+        if len(state) == 6:
+            hydrogens[atom_num] = (state[4], state[5])
 
     step_bonds = {}
     for atom1, atom2, bond in route_cgr.bonds():
@@ -71,7 +77,24 @@ def _step_cgr(route_cgr: CGRContainer, step: int) -> CGRContainer:
         step_cgr.set_bond(atom1, atom2, RouteDynamicBond(order, p_order))
 
     step_cgr.flush_cache()
-    return step_cgr
+    return step_cgr, hydrogens
+
+
+def reaction_from_step_cgr(
+    cgr: CGRContainer, hydrogens: dict[int, tuple[int | None, int | None]]
+) -> ReactionContainer:
+    """Decode a single step and restore known aromatic N hydrogens on each side."""
+    reaction = ReactionContainer.from_cgr(cgr)
+    if hydrogens:
+        for side, molecules in enumerate((reaction.reactants, reaction.products)):
+            for molecule in molecules:
+                for atom_num, counts in hydrogens.items():
+                    count = counts[side]
+                    if count is not None and molecule.has_atom(atom_num):
+                        # Chython exposes implicit_hydrogens as a read-only property.
+                        molecule.atom(atom_num)._implicit_hydrogens = count
+        reaction.flush_cache()
+    return reaction
 
 
 def reactions_from_route_cgr(route_cgr: CGRContainer) -> dict[int, ReactionContainer]:
@@ -81,11 +104,11 @@ def reactions_from_route_cgr(route_cgr: CGRContainer) -> dict[int, ReactionConta
     snapshots = getattr(route_cgr, "route_stereo_steps", None)
     reactions = {}
     for step in _step_ids(route_cgr):
-        cgr = _step_cgr(route_cgr, step)
+        cgr, hydrogens = _step_cgr(route_cgr, step)
         reactions[step - 1] = (
             restore(snapshots[str(step)], cgr)
             if snapshots is not None
-            else ReactionContainer.from_cgr(cgr)
+            else reaction_from_step_cgr(cgr, hydrogens)
         )
     return reactions
 

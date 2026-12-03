@@ -11,10 +11,9 @@ from synplan.chem.reaction.routes.clustering.subclustering import (
     subcluster_all_clusters,
 )
 from synplan.chem.reaction.routes.io import (
-    make_dict,
-    make_json,
     read_routes_csv,
     read_routes_json,
+    routes_from_json,
 )
 from synplan.chem.reaction.routes.representation import (
     compose_all_route_cgrs,
@@ -48,16 +47,16 @@ def run_cluster_cli(
     file_index = int(match.group(1))
     ext = routes_file.suffix.lower()
     if ext == ".csv":
-        routes_dict = read_routes_csv(str(routes_file))
-        routes_json = make_json(routes_dict)
+        routes = read_routes_csv(routes_file, as_routes=True)
+        routes_json = {i: route.to_json() for i, route in routes.items()}
     elif ext == ".json":
         routes_json = read_routes_json(str(routes_file))
-        routes_dict = make_dict(routes_json)
+        routes = routes_from_json(routes_json, skip_invalid=True)
     else:
         raise ValueError(f"Unsupported file type: {ext}")
 
     # Compose condensed graph representations
-    route_cgrs = compose_all_route_cgrs(routes_dict)
+    route_cgrs = compose_all_route_cgrs(routes)
     click.echo("Generating RouteCGR")
     sb_cgrs = compose_all_sb_cgrs(route_cgrs)
     click.echo("Generating SB-CGR")
@@ -66,7 +65,7 @@ def run_cluster_cli(
     click.echo("\nClustering")
     clusters = cluster_routes(sb_cgrs, use_strat=False)
 
-    click.echo(f"Total number of routes: {len(routes_dict)}")
+    click.echo(f"Total number of routes: {len(routes)}")
     click.echo(f"Found number of clusters: {len(clusters)} ({list(clusters.keys())})")
 
     # Ensure output directory exists
