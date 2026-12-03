@@ -316,6 +316,59 @@ class Route:
         return cls(tuple(reversed(steps)))
 
     @classmethod
+    def from_routecgr(cls, route_cgr: RouteCGRContainer) -> Route:
+        """Recover the route leading to the designated target of a full RouteCGR.
+
+        Keep whole product fragments containing at least one target atom and all
+        reactants of those steps. Preparations contributing no target atom are
+        omitted. The raw decoder retains all product fragments.
+
+        Older RouteCGRs without target markers require a single final product.
+        Search provenance and stock information are not encoded in the graph.
+        """
+        from chython.containers import ReactionContainer
+
+        from synplan.chem.reaction.routes.representation.deconvolution import (
+            reactions_from_route_cgr,
+        )
+
+        steps = reactions_from_route_cgr(route_cgr)
+        final = steps[max(steps)]
+        target_maps = {
+            n
+            for n, atom in route_cgr.atoms()
+            if getattr(atom, "route_target_atom", False)
+        }
+        if not target_maps:
+            if len(final.products) != 1:
+                raise ValueError(
+                    "RouteCGR has multiple final products and no designated target. "
+                    "Recompose it from the original Route."
+                )
+            target_maps = set(final.products[0])
+
+        reactions = []
+        for reaction in steps.values():
+            products = [
+                mol for mol in reaction.products if not target_maps.isdisjoint(mol)
+            ]
+            if reaction is final:
+                # The decoder may split a target salt into disconnected components.
+                if {n for mol in products for n in mol} != target_maps:
+                    raise ValueError(
+                        "Final products disagree with the RouteCGR target atom maps."
+                    )
+                target = products[0]
+                for fragment in products[1:]:
+                    target = target.union(fragment)
+                products = [target]
+            if products:
+                reactions.append(
+                    ReactionContainer(reaction.reactants, products, reaction.reagents)
+                )
+        return cls.from_reactions(reactions)
+
+    @classmethod
     def from_json(cls, route_json: RouteNode) -> Route:
         """Rebuild a route from one v1 JSON route tree.
 

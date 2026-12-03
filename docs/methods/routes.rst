@@ -51,11 +51,19 @@ RouteCGR Deconvolution
 Each detached route builds a RouteCGR with the per-step labels needed for
 deconvolution::
 
-    from synplan.chem.reaction.routes.representation import reactions_from_route_cgr
+    from synplan.chem.reaction.routes.route import Route
 
     route = tree.routes()[0]
     cgr = route.route_cgr()
-    restored_reactions = reactions_from_route_cgr(cgr)
+    restored = Route.from_routecgr(cgr)
+
+The constructor keeps each whole product fragment containing at least one atom
+of the designated target. For example, an intermediate bearing a protecting
+group stays intact, while detached chloride is omitted from the products. All
+reactants of retained steps are kept. To inspect every decoded product,
+including leaving groups, use ``reactions_from_route_cgr(cgr)`` instead.
+Older graphs with multiple final products and no target markers must be
+recomposed from the source route to identify the intended target.
 
 The default verifies native atom origins before direct composition. Routes
 with local step numbering use route-level reconciliation. Pass
