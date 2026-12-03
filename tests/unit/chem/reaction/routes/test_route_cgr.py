@@ -1,3 +1,5 @@
+import pickle
+
 import pytest
 from chython import smiles
 from chython.containers import ReactionContainer
@@ -16,7 +18,7 @@ from synplan.chem.reaction.routes.representation import (
 )
 from synplan.chem.reaction.routes.representation.container import RouteCGRContainer
 from synplan.chem.reaction.routes.representation.state import RouteDynamicBond
-from synplan.chem.reaction.routes.route import Route
+from synplan.chem.reaction.routes.route import Route, Step
 
 
 @pytest.fixture(scope="module")
@@ -36,6 +38,89 @@ def test_route_cgr_build_and_deconvolution(imported_route):
     )
     assert all(isinstance(r, ReactionContainer) for r in restored.values())
     assert len(compose_sb_cgr(result.cgr)) < len(result.cgr)
+
+
+@pytest.mark.parametrize(
+    "reconcile_atom_mapping", [True, False], ids=["reconciled", "direct"]
+)
+def test_from_routecgr_keeps_target_bearing_products_and_all_reactants(
+    reconcile_atom_mapping,
+):
+    left = smiles("[CH2:4]=[CH2:5].[BrH:1]>>[CH3:4][CH2:5][Br:1]")
+    right = smiles("[CH3:6][Cl:3].[NH3:7]>>[CH3:6][NH2:7].[ClH:3]")
+    target = smiles("[CH3:4][CH2:5][NH:7][CH3:6]")
+    coupling = ReactionContainer(
+        [left.products[0], right.products[0]], [smiles("[BrH:1]"), target]
+    )
+    route = Route(
+        (
+            Step(left, left.products[0]),
+            Step(right, right.products[0]),
+            Step(coupling, target),
+        )
+    )
+    if not reconcile_atom_mapping:
+        for step in route:
+            for molecule in step.reaction.molecules():
+                molecule.meta[ATOM_ORIGINS_META] = {n: n for n in molecule}
+
+    cgr = route.route_cgr(reconcile_atom_mapping=reconcile_atom_mapping)
+    rebuilt = Route.from_routecgr(cgr)
+    assert format(rebuilt.target, "m") == format(target, "m")
+    first, second, final = rebuilt.steps
+    for original, recovered in zip(route, rebuilt, strict=True):
+        assert sorted(format(m, "m") for m in recovered.reaction.reactants) == sorted(
+            format(m, "m") for m in original.reaction.reactants
+        )
+        assert recovered.reaction.products == (recovered.product,)
+        assert format(recovered.product, "m") == format(original.product, "m")
+    assert any(first.product is m for m in final.reaction.reactants)
+    assert any(second.product is m for m in final.reaction.reactants)
+
+    # The raw reaction decoder still exposes the full product sides.
+    raw = reactions_from_route_cgr(cgr)
+    assert any(set(m) == {3} for m in raw[1].products)
+    assert any(set(m) == {1} for m in raw[2].products)
+
+
+def test_from_routecgr_rebuilds_disconnected_salt_target():
+    target = smiles("[CH3:4][NH3+:5].[Cl-:12]")
+    reaction = ReactionContainer(
+        [smiles("[CH3:4][NH2:5]"), smiles("[ClH:12]")], [target]
+    )
+    cgr = Route((Step(reaction, target),)).route_cgr()
+
+    assert len(reactions_from_route_cgr(cgr)[0].products) == 2
+    rebuilt = Route.from_routecgr(cgr)
+    assert rebuilt.steps[-1].reaction.products == (rebuilt.target,)
+    assert format(rebuilt.target, "m") == format(target, "m")
+
+
+def test_from_routecgr_reads_unambiguous_legacy_graphs():
+    single = Route.from_reactions([smiles("[CH2:4]=[CH2:5]>>[CH3:4][CH3:5]")])
+    multiple = Route.from_reactions([smiles("[CH3:4][Br:1]>>[CH4:4].[BrH:1]")])
+    single_cgr, multiple_cgr = single.route_cgr(), multiple.route_cgr()
+    for cgr in (single_cgr, multiple_cgr):
+        for _, atom in cgr.atoms():
+            if hasattr(atom, "route_target_atom"):
+                del atom.route_target_atom
+
+    assert format(Route.from_routecgr(single_cgr).target, "m") == format(
+        single.target, "m"
+    )
+    with pytest.raises(ValueError, match="target"):
+        Route.from_routecgr(multiple_cgr)
+
+
+def test_from_routecgr_target_survives_copy_remap_and_pickle():
+    reaction = smiles("[CH3:4][Br:1]>>[BrH:1].[CH4:4]")
+    route = Route((Step(reaction, reaction.products[1]),))
+    cgr = route.route_cgr()
+    remapped = cgr.copy()
+    remapped.remap({1: 11, 4: 14})
+    rebuilt = Route.from_routecgr(pickle.loads(pickle.dumps(remapped)))
+    assert format(rebuilt.target, "m") == "[CH4:14]"
+    assert format(Route.from_routecgr(cgr).target, "m") == "[CH4:4]"
 
 
 def test_compose_route_cgr_preserves_formed_then_broken_bond():

@@ -348,6 +348,17 @@ def _fold_route(route, reactions, preserve_transient_bonds, include_reactions):
         preserve_transient_bonds,
     )
     graph = enable_route_cgr_container(accum)
+    # Reconciliation can renumber atoms; use the aligned copy of the designated product.
+    final_step = route.steps[-1]
+    target = next(
+        aligned
+        for original, aligned in zip(
+            final_step.reaction.products, reactions[-1].products
+        )
+        if original is final_step.product
+    )
+    for atom_num in target:
+        graph.atom(atom_num).route_target_atom = True
     if stereo_steps:
         graph.route_stereo_steps = stereo_steps
     return graph, kept
