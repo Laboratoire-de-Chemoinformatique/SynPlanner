@@ -50,7 +50,13 @@ __all__ = [
     "RouteProvenance",
     "Step",
     "StepOrigin",
+    "get_routes_by_id",
 ]
+
+
+def get_routes_by_id(tree: Tree) -> dict[int, Route]:
+    """Return winning routes keyed by terminal node ID, best search score first."""
+    return {route.provenance.tree_node_id: route for route in tree.routes()}
 
 
 class MoleculePosition(str, Enum):

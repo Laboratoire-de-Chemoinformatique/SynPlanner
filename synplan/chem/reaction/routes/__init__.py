@@ -60,6 +60,7 @@ _EXPORTS = {
     "RouteProvenance": "route",
     "Step": "route",
     "StepOrigin": "route",
+    "get_routes_by_id": "route",
     # pseudo_atoms (clustering atom primitives)
     "DynamicX": "clustering.pseudo_atoms",
     "Marked": "clustering.pseudo_atoms",

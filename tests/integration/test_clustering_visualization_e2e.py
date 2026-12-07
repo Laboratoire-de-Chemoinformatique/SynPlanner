@@ -383,16 +383,18 @@ class TestHTMLReports:
         assert tested > 0
 
     def test_routes_clustering_report_saves_to_file(
-        self, clusters, all_sb_cgrs, routes_json, tmp_path
+        self, clusters, all_sb_cgrs, routes_json, tmp_path, monkeypatch
     ):
         group_index = next(iter(clusters))
+        route_id = clusters[group_index]["route_ids"][0]
+        monkeypatch.setitem(routes_json[route_id], "provenance", {"search_score": 0.0})
         html_path = str(tmp_path / "cluster_report.html")
         routes_clustering_report(
             routes_json, clusters, group_index, all_sb_cgrs, html_path=html_path
         )
         assert Path(html_path).exists(), "HTML report file should be created"
         content = Path(html_path).read_text()
-        assert len(content) > 0
+        assert "steps, score=0.0</b>" in content
 
     def test_routes_subclustering_report(self, all_subclusters, routes_json):
         """routes_subclustering_report should produce valid HTML."""
