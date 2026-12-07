@@ -5,6 +5,106 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.0]
+
+### Added
+
+#### Forward prediction and planning
+
+- Ordinary planning keeps forward validation off (`forward_val_config: null`).
+  When enabled, the default model is Chemformer (SynFwd-1) and the default backend is ONNX.
+  Set `model_type: chimera` and point `forward_val_path` at its bundle to use ForwardChimeraDeNovo.
+  The Python reader also supports explicit Chimera checkpoint inference with optional PyTorch.
+- Download either ONNX bundle from the [SynPlanner-data presets on Hugging Face](https://huggingface.co/Laboratoire-De-Chemoinformatique/SynPlanner-data/tree/main/presets).
+  Run the command for your model from the project root, then use the downloaded directory as `forward_val_path`.
+
+  | Model | Download command | `forward_val_path` (relative to `configs/forward_predictor.yaml`) |
+  | --- | --- | --- |
+  | Chemformer (default) | `synplan download_preset --preset synplanner-forward-chemformer-onnx --save_to synplan_data` | `../synplan_data/forward/synfwd-1/v2/` |
+  | ForwardChimeraDeNovo | `synplan download_preset --preset synplanner-forward-chimera-onnx --save_to synplan_data` | `../synplan_data/forward/forwardchimera-denovo/v1/` |
+
+- `on-the-fly` checks each candidate against the expected product before creating a child.
+  A passing candidate keeps its search value. `post-processing` saves the search output first,
+  then annotates all completed routes in their original order, including misses.
+- Chemformer supports both the original two-graph ONNX bundle and the `v2` bundle with
+  a KV-cached decoder. The latter reuses self- and cross-attention keys and values during generation.
+
+#### How to read the scores
+
+**Reaction score.** For a model-checked step $i$, let $k_i$ be the position of the expected
+product in the final list of distinct predictions. Matching uses the complete stereo-free
+InChIKey, so stereoisomers match and isotope differences remain distinguishable.
+The cutoff $K$ defaults to 10.
+
+```math
+s_i = \begin{cases}
+1 & \text{for a one-reactant step (assumed)}, \\
+1/k_i & \text{for a model match at rank } k_i \le K, \\
+0 & \text{if the expected product is absent from the first } K.
+\end{cases}
+```
+
+A one-reactant step skips inference and has a null rank. A model-checked miss has a null rank
+and sets `alert=true`. The rank comes from the final list after filtering and reranking all augmentations.
+
+**Route score.** `ForwardRouteScorer` counts each of the $N$ steps once across all branches,
+including one-reactant steps. The route score is their geometric mean.
+
+```math
+F_{\mathrm{route}} = \left(\prod_{i=1}^{N} s_i\right)^{1/N}.
+```
+
+For example, a rank-four match and a one-reactant step give $\sqrt{0.25 \times 1} = 0.5$.
+Any zero-scored step gives the route a score of zero. Search score and policy log likelihood
+are reported separately. Enable `combine_search=True` to also calculate
+$S_{\mathrm{combined}} = S_{\mathrm{search}} F_{\mathrm{route}}$.
+Use these scores to rank routes by stereo-free product recovery. Experimental success and
+stereochemical correctness require independent evidence.
+
+#### Results and reuse
+
+- Reaction annotations, route scores, and provenance survive JSON export and reconstruction.
+  HTML reports show step and route scores and can filter routes with a zero-scored step.
+  `--proposals-output` exports the top-ranked product once per unique model input and links
+  it to each assessed reaction. `--from-cache` can add those links to an earlier assessment
+  without running inference or recalculating scores.
+- A planning run shares model sessions and a persistent prediction cache across targets.
+  The cache stores predictions by model fingerprint and normalized reactants, so reactions
+  with different expected products can reuse inference. Run statistics record timing, cache
+  use, and filtering. Search-record schema 5 reads earlier schemas 1–4.
+- `max_time: null` enables iteration-controlled comparisons. The ordinary limit is 600 seconds.
+
+### Changed
+
+- Both models use up to ten distinct reactant spellings and twenty beams per spelling.
+  Pipeline v3 removes invalid products, unchanged individual reactants, and the unchanged
+  reactant mixture before assigning ranks. It deduplicates by complete stereo-free InChIKey
+  and returns up to ten distinct products, ranked by best position and then reciprocal-rank
+  support across spellings. This can promote a match into the Top-K or change its score.
+- The prediction policy and bundle assets participate in the cache fingerprint. Historical
+  beam-10 and pipeline-v2 cache entries remain available for inspecting earlier assessments.
+  A v3 run computes its own predictions once and reuses them on subsequent runs.
+- `ForwardPredictor` and `Tokenizer` in `synplan.ml.inference` replace the model-specific
+  reader imports. Third-party terms and attribution are included in `LICENSE`.
+  See the [forward assessment guide](docs/methods/forward.rst) for configuration and examples.
+
+### Fixed
+
+- Aggregate forward scores belong only to `Route.assessment`, not shared search
+  nodes. Reconstruction and exports preserve each route's scores, and search
+  record loading restores legacy node-level aggregates onto Route objects.
+- Forward assessment respects package layering: chemistry helpers live in the
+  chemistry package and injected models provide their cache identity.
+- Discard invalid-valence generated candidates when chython cannot normalize
+  them; unexpected normalization and inference errors remain visible.
+- Resolve type-checker errors for framework overrides and shutdown context-manager
+  annotations, and update route-report test fixtures to supply node metadata.
+  Package-layer checks retain their existing prohibitions.
+- Search-record loading preserves atom insertion order for symmetric mapped
+  fragments, preventing unchanged reactions from invalidating stereo evidence.
+
+## [1.7.1]
+
 ### Added
 
 - Optional progress bars for route ranking and clustering through `silent=False`.
@@ -239,104 +339,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hid real penalties, reporting S(T) 1.00 for routes that score 0.875, which moved
   the ranking from position 35 down. Whether it changed a score at all depends on
   the tree.
-
-## [1.8.0]
-
-### Added
-
-#### Forward prediction and planning
-
-- Ordinary planning keeps forward validation off (`forward_val_config: null`).
-  When enabled, the default model is Chemformer (SynFwd-1) and the default backend is ONNX.
-  Set `model_type: chimera` and point `forward_val_path` at its bundle to use ForwardChimeraDeNovo.
-  The Python reader also supports explicit Chimera checkpoint inference with optional PyTorch.
-- Download either ONNX bundle from the [SynPlanner-data presets on Hugging Face](https://huggingface.co/Laboratoire-De-Chemoinformatique/SynPlanner-data/tree/main/presets).
-  Run the command for your model from the project root, then use the downloaded directory as `forward_val_path`.
-
-  | Model | Download command | `forward_val_path` (relative to `configs/forward_predictor.yaml`) |
-  | --- | --- | --- |
-  | Chemformer (default) | `synplan download_preset --preset synplanner-forward-chemformer-onnx --save_to synplan_data` | `../synplan_data/forward/synfwd-1/v2/` |
-  | ForwardChimeraDeNovo | `synplan download_preset --preset synplanner-forward-chimera-onnx --save_to synplan_data` | `../synplan_data/forward/forwardchimera-denovo/v1/` |
-
-- `on-the-fly` checks each candidate against the expected product before creating a child.
-  A passing candidate keeps its search value. `post-processing` saves the search output first,
-  then annotates all completed routes in their original order, including misses.
-- Chemformer supports both the original two-graph ONNX bundle and the `v2` bundle with
-  a KV-cached decoder. The latter reuses self- and cross-attention keys and values during generation.
-
-#### How to read the scores
-
-**Reaction score.** For a model-checked step $i$, let $k_i$ be the position of the expected
-product in the final list of distinct predictions. Matching uses the complete stereo-free
-InChIKey, so stereoisomers match and isotope differences remain distinguishable.
-The cutoff $K$ defaults to 10.
-
-```math
-s_i = \begin{cases}
-1 & \text{for a one-reactant step (assumed)}, \\
-1/k_i & \text{for a model match at rank } k_i \le K, \\
-0 & \text{if the expected product is absent from the first } K.
-\end{cases}
-```
-
-A one-reactant step skips inference and has a null rank. A model-checked miss has a null rank
-and sets `alert=true`. The rank comes from the final list after filtering and reranking all augmentations.
-
-**Route score.** `ForwardRouteScorer` counts each of the $N$ steps once across all branches,
-including one-reactant steps. The route score is their geometric mean.
-
-```math
-F_{\mathrm{route}} = \left(\prod_{i=1}^{N} s_i\right)^{1/N}.
-```
-
-For example, a rank-four match and a one-reactant step give $\sqrt{0.25 \times 1} = 0.5$.
-Any zero-scored step gives the route a score of zero. Search score and policy log likelihood
-are reported separately. Enable `combine_search=True` to also calculate
-$S_{\mathrm{combined}} = S_{\mathrm{search}} F_{\mathrm{route}}$.
-Use these scores to rank routes by stereo-free product recovery. Experimental success and
-stereochemical correctness require independent evidence.
-
-#### Results and reuse
-
-- Reaction annotations, route scores, and provenance survive JSON export and reconstruction.
-  HTML reports show step and route scores and can filter routes with a zero-scored step.
-  `--proposals-output` exports the top-ranked product once per unique model input and links
-  it to each assessed reaction. `--from-cache` can add those links to an earlier assessment
-  without running inference or recalculating scores.
-- A planning run shares model sessions and a persistent prediction cache across targets.
-  The cache stores predictions by model fingerprint and normalized reactants, so reactions
-  with different expected products can reuse inference. Run statistics record timing, cache
-  use, and filtering. Search-record schema 5 reads earlier schemas 1–4.
-- `max_time: null` enables iteration-controlled comparisons. The ordinary limit is 600 seconds.
-
-### Changed
-
-- Both models use up to ten distinct reactant spellings and twenty beams per spelling.
-  Pipeline v3 removes invalid products, unchanged individual reactants, and the unchanged
-  reactant mixture before assigning ranks. It deduplicates by complete stereo-free InChIKey
-  and returns up to ten distinct products, ranked by best position and then reciprocal-rank
-  support across spellings. This can promote a match into the Top-K or change its score.
-- The prediction policy and bundle assets participate in the cache fingerprint. Historical
-  beam-10 and pipeline-v2 cache entries remain available for inspecting earlier assessments.
-  A v3 run computes its own predictions once and reuses them on subsequent runs.
-- `ForwardPredictor` and `Tokenizer` in `synplan.ml.inference` replace the model-specific
-  reader imports. Third-party terms and attribution are included in `LICENSE`.
-  See the [forward assessment guide](docs/methods/forward.rst) for configuration and examples.
-
-### Fixed
-
-- Aggregate forward scores belong only to `Route.assessment`, not shared search
-  nodes. Reconstruction and exports preserve each route's scores, and search
-  record loading restores legacy node-level aggregates onto Route objects.
-- Forward assessment respects package layering: chemistry helpers live in the
-  chemistry package and injected models provide their cache identity.
-- Discard invalid-valence generated candidates when chython cannot normalize
-  them; unexpected normalization and inference errors remain visible.
-- Resolve type-checker errors for framework overrides and shutdown context-manager
-  annotations, and update route-report test fixtures to supply node metadata.
-  Package-layer checks retain their existing prohibitions.
-- Search-record loading preserves atom insertion order for symmetric mapped
-  fragments, preventing unchanged reactions from invalidating stereo evidence.
 
 ## [1.7.0] - 2026-08-25
 
