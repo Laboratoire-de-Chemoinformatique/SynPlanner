@@ -2,7 +2,7 @@
 End-to-end tests for the clustering + visualization pipeline.
 
 Based on the Step-5_Clustering.ipynb notebook workflow.
-Uses existing test data (routes_mol_1.json/csv) to avoid tree-solving overhead.
+Uses a saved set of routes and a CSV round trip to exercise both input formats.
 
 Pipeline tested:
   Load routes (JSON/CSV) → compose RouteCGRs → compose SB-CGRs →
@@ -27,6 +27,7 @@ from synplan.chem.reaction.routes.io import (
     make_json,
     read_routes_csv,
     read_routes_json,
+    routes_from_json,
     write_routes_csv,
     write_routes_json,
 )
@@ -48,8 +49,7 @@ from synplan.utils.visualisation import (
 # ---------------------------------------------------------------------------
 
 TEST_DATA = Path(__file__).resolve().parent.parent / "data"
-JSON_PATH = TEST_DATA / "routes_mol_1.json"
-CSV_PATH = TEST_DATA / "routes_mol_1.csv"
+JSON_PATH = TEST_DATA / "clustering" / "routes_mol_complex.json"
 
 
 # ---------------------------------------------------------------------------
@@ -65,10 +65,11 @@ def routes_dict_from_json():
 
 
 @pytest.fixture(scope="module")
-def routes_dict_from_csv():
+def routes_dict_from_csv(routes_dict_from_json, tmp_path_factory):
     """Load routes from CSV test data as {route_id: {step_id: Reaction}}."""
-    assert CSV_PATH.exists(), f"Test data missing: {CSV_PATH}"
-    return read_routes_csv(file_path=CSV_PATH)
+    path = tmp_path_factory.mktemp("route-csv") / "routes.csv"
+    write_routes_csv(routes_dict_from_json, path)
+    return read_routes_csv(path)
 
 
 @pytest.fixture(scope="module")
@@ -80,7 +81,7 @@ def routes_json(routes_dict_from_json):
 @pytest.fixture(scope="module")
 def all_route_cgrs(routes_dict_from_json):
     """Compose all route CGRs from routes_dict."""
-    cgrs = compose_all_route_cgrs(routes_dict_from_json)
+    cgrs = compose_all_route_cgrs(routes_from_json(read_routes_json(JSON_PATH)))
     assert len(cgrs) > 0, "Should compose at least one route CGR"
     return cgrs
 
@@ -382,16 +383,18 @@ class TestHTMLReports:
         assert tested > 0
 
     def test_routes_clustering_report_saves_to_file(
-        self, clusters, all_sb_cgrs, routes_json, tmp_path
+        self, clusters, all_sb_cgrs, routes_json, tmp_path, monkeypatch
     ):
         group_index = next(iter(clusters))
+        route_id = clusters[group_index]["route_ids"][0]
+        monkeypatch.setitem(routes_json[route_id], "provenance", {"search_score": 0.0})
         html_path = str(tmp_path / "cluster_report.html")
         routes_clustering_report(
             routes_json, clusters, group_index, all_sb_cgrs, html_path=html_path
         )
         assert Path(html_path).exists(), "HTML report file should be created"
         content = Path(html_path).read_text()
-        assert len(content) > 0
+        assert "steps, score=0.0</b>" in content
 
     def test_routes_subclustering_report(self, all_subclusters, routes_json):
         """routes_subclustering_report should produce valid HTML."""
@@ -495,7 +498,9 @@ class TestFullPipelineSmokeTest:
         assert len(routes_json) > 0
 
         # Cell: Compose route CGRs
-        all_route_cgrs = compose_all_route_cgrs(routes_dict)
+        all_route_cgrs = compose_all_route_cgrs(
+            routes_from_json(read_routes_json(JSON_PATH))
+        )
         assert len(all_route_cgrs) > 0
 
         # Cell: Compose SB-CGRs

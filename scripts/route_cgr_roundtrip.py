@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from synplan.chem.reaction.routes.representation import (
-    compose_route_cgr,
+    build_route_cgr,
     routes_dict_from_route_cgrs,
 )
 from synplan.chem.utils import mol_from_smiles
@@ -142,29 +142,29 @@ def reaction_atom_maps(reaction):
 
 def verify_tree_routes(tree: Tree) -> list[dict[str, Any]]:
     rows = []
-    for route_id in sorted(set(tree.winning_nodes)):
-        composed = compose_route_cgr(
-            tree,
-            route_id,
+    for route in tree.routes():
+        route_id = route.provenance.tree_node_id
+        composed = build_route_cgr(
+            route,
             preserve_transient_bonds=True,
-            return_reactions_dict=True,
+            include_reactions=True,
         )
-        if not composed:
+        if not composed.ok:
             rows.append({"route_id": route_id, "status": "compose_failed"})
             continue
 
-        route_cgr = composed["cgr"]
+        route_cgr = composed.cgr
         restored_routes = routes_dict_from_route_cgrs({route_id: route_cgr})
         reaction_atom_maps_match = all(
-            reaction_atom_maps(composed["reactions_dict"][step_id])
+            reaction_atom_maps(composed.reactions_dict[step_id])
             == reaction_atom_maps(restored_routes[route_id][step_id])
-            for step_id in composed["reactions_dict"]
+            for step_id in composed.reactions_dict
         )
         rows.append(
             {
                 "route_id": route_id,
                 "status": "ok" if reaction_atom_maps_match else "mismatch",
-                "n_steps": len(composed["reactions_dict"]),
+                "n_steps": len(composed.reactions_dict),
                 "reaction_atom_maps_match": reaction_atom_maps_match,
             }
         )

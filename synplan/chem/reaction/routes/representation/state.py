@@ -89,6 +89,8 @@ def _route_atom_class_from_class(atom_class, symbol):
         duplicate.route_atom_step_states = dict(
             getattr(self, "route_atom_step_states", {})
         )
+        if getattr(self, "route_target_atom", False):
+            duplicate.route_target_atom = True
         return duplicate
 
     route_atom_class = type(
@@ -100,6 +102,7 @@ def _route_atom_class_from_class(atom_class, symbol):
                 "route_order",
                 "route_step_order",
                 "route_atom_step_states",
+                "route_target_atom",
             ),
             "atomic_symbol": property(atomic_symbol),
             "copy": copy,

@@ -330,12 +330,9 @@ def routes_clustering_report(
             reac_html = "".join(
                 f"<b>Step {i + 1}:</b> {r!s}<br>" for i, r in enumerate(steps)
             )
-            score = (
-                f", score={round(route.provenance.search_score, 3)}"
-                if using_tree
-                else ""
-            )
-            header = f"Route {route_id} — {len(steps)} steps{score}"
+            header = f"Route {route_id} — {len(steps)} steps"
+            if route.provenance and route.provenance.search_score is not None:
+                header += f", score={round(route.provenance.search_score, 3)}"
             table += f"<tr><td><b>{header}</b></td></tr><tr><td>{svg}</td></tr><tr><td>{reac_html}</td></tr>"
 
         table += "</tbody></table>"

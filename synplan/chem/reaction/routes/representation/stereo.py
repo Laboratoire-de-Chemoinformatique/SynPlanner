@@ -46,17 +46,3 @@ def restore(record, cgr):
     reaction = parse_smiles_preserving_stereo(record["reaction"])
     reaction.meta.update(deepcopy(record["metadata"]))
     return reaction
-
-
-def remap_source_cgr(cgr, mapping, *, copy=True):
-    source = getattr(cgr, "_stereo_source", None)
-    result = cgr.remap(mapping, copy=copy)
-    if result is None:
-        result = cgr
-    if source is not None:
-        source = source.copy()
-        for molecule in source.molecules():
-            molecule.remap({n: m for n, m in mapping.items() if molecule.has_atom(n)})
-        source.flush_cache()
-        result._stereo_source = source
-    return result

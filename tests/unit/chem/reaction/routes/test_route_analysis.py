@@ -10,7 +10,7 @@ from synplan.chem.reaction.routes.analysis import (
     sb_cgr_identity_to_cluster_id,
 )
 from synplan.chem.reaction.routes.notebook_plots import top_bb_usage_rows
-from synplan.chem.reaction.routes.representation import compose_route_cgr
+from synplan.chem.reaction.routes.route import Route
 
 
 def _route_cgr():
@@ -19,7 +19,9 @@ def _route_cgr():
             0: smiles("[CH3:1].[CH3:2][Cl:3]>>[CH3:1][CH3:2].[ClH:3]"),
         }
     }
-    return compose_route_cgr(routes, 1, preserve_transient_bonds=True)["cgr"]
+    return Route.from_reactions(tuple(routes[1].values())).route_cgr(
+        preserve_transient_bonds=True
+    )
 
 
 def test_route_ids_with_exact_bb_matches_exact_pseudo_reactants():
