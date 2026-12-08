@@ -47,6 +47,7 @@ from synplan.utils.loading import (
     download_preset,
     load_building_blocks,
     load_policy_function,
+    load_priority_rules,
     load_reaction_rules,
 )
 
@@ -785,6 +786,12 @@ def value_network_tuning_cli(
     help="Path to the file with extracted reaction rules.",
 )
 @click.option(
+    "--priority_rules",
+    "--priority-rules",
+    type=click.Path(exists=True, dir_okay=False, readable=True),
+    help="CSV or TSV file with curated rules to try before policy expansion.",
+)
+@click.option(
     "--building_blocks",
     required=True,
     type=click.Path(exists=True),
@@ -838,6 +845,7 @@ def planning_cli(
     results_dir: str,
     reconcile_mapping: bool,
     export_routes: bool,
+    priority_rules: str | None = None,
 ):
     """Retrosynthetic planning."""
 
@@ -847,6 +855,17 @@ def planning_cli(
     # node_evaluation keys are read separately below; merging them here would
     # reach TreeConfig (extra="forbid") and reject every config that has them.
     search_config = dict(config["tree"])
+    priority_sets = None
+    if priority_rules is not None:
+        search_config.setdefault("use_priority", True)
+        if not TreeConfig.from_dict(search_config).use_priority:
+            raise click.UsageError(
+                "--priority_rules conflicts with tree.use_priority: false."
+            )
+        try:
+            priority_sets = load_priority_rules(priority_rules)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="--priority_rules") from exc
     forward_val_config = config.get("forward_val_config")
     if forward_val_config is not None:
         forward_val_config = Path(config_path).resolve().parent / forward_val_config
@@ -913,6 +932,7 @@ def planning_cli(
         reconcile_atom_mapping=reconcile_mapping,
         export_routes=export_routes,
         forward_val_config=forward_val_config,
+        priority_rules=priority_sets,
     )
 
 

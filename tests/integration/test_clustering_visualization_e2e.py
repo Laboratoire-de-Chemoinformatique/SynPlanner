@@ -39,6 +39,7 @@ from synplan.chem.reaction.routes.visualisation import (
     depict_custom_reaction,
 )
 from synplan.utils.visualisation import (
+    html_top_routes_cluster,
     routes_clustering_report,
     routes_subclustering_report,
 )
@@ -360,10 +361,34 @@ class TestVisualizationSVG:
 # ---------------------------------------------------------------------------
 
 
-# ponytail: asserts only that HTML is non-empty; stubbing both report generators to
-# "<x>" keeps all of these green. Upgrade path: assert one <svg> per route.
+def assert_route_views(html, count):
+    assert html.count('id="sp-route-layout"') == 1
+    assert html.count('id="sp-route-compact"') == 1
+    assert html.count('id="sp-route-collapse"') == 1
+    assert html.count('class="sp-route-views"') == count
+    assert html.count('<div data-layout="tree">') == count
+    assert html.count('<div data-layout="snake">') == count
+    extra = html.count('<div data-branches="collapsed">')
+    assert html.count('<div data-branches="expanded">') == extra
+    assert html.count('<div data-spacing="compact"><svg') == 2 * count + extra
+    assert html.count('<div data-spacing="normal"><svg') == 2 * count + extra
+    assert html.count('id="sp-arrow"') == 1
+    assert 'xlink:href="#m0-molecule"' in html and 'id="m0-molecule"' in html
+    assert "<link " not in html and "<script src" not in html
+
+
 class TestHTMLReports:
     """Test HTML report generation."""
+
+    def test_top_routes_show_one_route_per_cluster(
+        self, clusters, routes_json, monkeypatch
+    ):
+        monkeypatch.setattr(
+            Route, "from_tree", lambda tree, rid: Route.from_json(routes_json[rid])
+        )
+        html = html_top_routes_cluster(clusters, object(), "target")
+        assert_route_views(html, len(clusters))
+        assert "alt='SB-CGR'" in html
 
     def test_routes_clustering_report(self, clusters, all_sb_cgrs, routes_json):
         """routes_clustering_report should produce valid HTML for each cluster."""
@@ -372,10 +397,8 @@ class TestHTMLReports:
             html = routes_clustering_report(
                 routes_json, clusters, group_index, all_sb_cgrs
             )
-            assert isinstance(html, str)
-            assert len(html) > 0
-            # Should contain some HTML structure
-            assert "<" in html
+            assert_route_views(html, len(clusters[group_index]["route_ids"]))
+            assert "Identified Strategic Bonds" in html
             tested += 1
             if tested >= 3:
                 break
@@ -399,8 +422,9 @@ class TestHTMLReports:
         for _cluster_key, subcl in all_subclusters.items():
             for _sc_num, sc_data in subcl.items():
                 html = routes_subclustering_report(routes_json, sc_data)
-                assert isinstance(html, str)
-                assert len(html) > 0
+                assert_route_views(html, len(sc_data["routes_data"]))
+                assert "Synthon pseudo reaction" in html
+                assert "Leaving Groups table" in html
                 tested += 1
                 if tested >= 3:
                     break

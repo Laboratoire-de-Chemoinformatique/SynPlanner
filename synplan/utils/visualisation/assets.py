@@ -48,7 +48,6 @@ text-transform:uppercase;letter-spacing:.1em;color:var(--ink2)}
 .kv .v.id{color:var(--accent)}
 .draw{padding:20px 18px 22px;overflow-x:auto;display:flex;justify-content:center;
 background:radial-gradient(circle,#e9ecef .9px,transparent .9px) 0 0/30px 30px,#fff}
-.draw > svg{display:block;max-width:100%;height:auto;flex:0 0 auto}
 .step{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 13px;
 align-items:start;padding:11px 18px;border-top:1px solid var(--rule)}
 .disc{width:22px;height:22px;border-radius:50%;background:#2b3440;color:#fff;
@@ -311,6 +310,9 @@ addEventListener("pointerdown", (e) => {
 }, true);
 
 // It is positioned against a pill that has since moved, so it cannot follow.
+document.addEventListener("change", (e) => {
+  if (e.target.closest(".sp-route-controls")) hideOffers();
+});
 addEventListener("scroll", hideOffers, true);
 addEventListener("resize", hideOffers);
 
@@ -325,7 +327,9 @@ document.addEventListener("click", (e) => {
   const section = button && button.closest(".route");
   if (!section) return;
   const act = button.dataset.act;
-  const svg = section.querySelector(".draw > svg");
+  const svg = Array.from(section.querySelectorAll(".draw [data-spacing] > svg"))
+    .find(view => view.getClientRects().length);
+  if (!svg) return;
   const name = "route-" + section.querySelector(".v.id").textContent.trim();
   if (act === "zoom") showZoom(svg);
   else if (act === "svg")
@@ -365,40 +369,24 @@ ROLE_LEGEND = (
 )
 
 
-#: Head and tail of a clustering report page, ``{title}`` left to fill in.
-#: These pages fetch Bootstrap, so unlike the routes report they need a network.
-BOOTSTRAP_PAGE_HEAD = """
-    <!doctype html>
-    <html lang="en">
-    <head>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css"
-    rel="stylesheet"
-    integrity="sha384-1BmE4kWBq78iYhFldvKuhfTAU6auU8tT94WrHftjDbrCEXSU1oBoqyl2QvZ6jIW3"
-    crossorigin="anonymous">
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{title}</title>
-    <style>
-        /* Optional: Add some basic styling */
-        .table {{ border-collapse: collapse; width: 100%; }}
-        th, td {{ border: 1px solid #ddd; padding: 8px; text-align: left; }}
-        tr:nth-child(even) {{ background-color: #ffffff; }}
-        caption {{ caption-side: top; font-size: 1.5em; margin: 1em 0; }}
-        svg {{ max-width: 100%; height: auto; }}
-    </style>
-    </head>
-    <body>
-    <div class="container"> """
+#: Self-contained clustering page styles; the report supplies its title and route CSS.
+CLUSTER_PAGE_HEAD = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title><style>
+body {{ margin:0; color:#212529; font:16px/1.5 system-ui,sans-serif; }}
+.container {{ max-width:1200px; margin:1.5rem auto; padding:0 1rem; overflow-wrap:anywhere; }}
+.table {{ width:100%; border-collapse:collapse; }}
+.table th,.table td {{ border:1px solid #ddd; padding:8px; text-align:left; vertical-align:top; }}
+.table caption {{ caption-side:top; text-align:left; font-size:1.25em; margin:1em 0; }}
+.d-flex {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; }}
+.text-end {{ text-align:right; }} .mb-0 {{ margin-bottom:0; }} .mb-1 {{ margin-bottom:.25rem; }}
+.table-hover > tbody > tr:hover {{ background-color:#f2f2f2; }}
+.container td > svg,.img-fluid {{ max-width:100%; height:auto; }}
+{route_css}
+</style></head><body><div class="container">"""
 
-BOOTSTRAP_PAGE_TAIL = """
-    </div> <script
-    src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"
-    integrity="sha384-ka7Sk0Gln4gmtz2MlQnikT1wXgYsOg+OMhuP+IlRH9sENBO0LRn5q+8nbTov4+1p"
-    crossorigin="anonymous">
-    </script>
-    </body>
-    </html>
-    """
+CLUSTER_PAGE_TAIL = "</div></body></html>"
 
 #: The tinted disc a clustering report's legend puts before a role. The caller
 #: replaces ``rgb()`` with the role's colour.

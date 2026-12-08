@@ -111,7 +111,9 @@ def test_trivial_endpoints_survive_export_without_claiming_stock(tmp_path, cutof
     # The box is drawn as a terminal like any other; the pill is the only thing
     # on the page that says no catalogue record stands behind it.
     html = routes_report_html([restored], None)
-    (payload,) = re.findall(r'<g class="sp-price" data-offers="([^"]*)">', html)
+    pills = re.findall(r'<g class="sp-price" data-offers="([^"]*)">', html)
+    assert len(pills) == 4
+    (payload,) = set(pills)
     assert json.loads(unescape(payload))["rows"] == [
         ["Assumed trivial", f"at most {cutoff} atoms"]
     ]

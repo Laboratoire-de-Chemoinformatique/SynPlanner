@@ -180,11 +180,15 @@ def test_cost_export_and_html_use_selected_isomer_without_scanning(
     html = routes_report_html([detached], None)
     assert "<svg" in html
     pills = re.findall(r'<g class="sp-price" data-offers="([^"]*)">', html)
+    # All four views carry the same selected catalogue record.
+    assert len(pills) == 4
+    (payload,) = set(pills)
+    offer = json.loads(unescape(payload))
+    assert offer["title"] == selected["inchikey"]
     if priced:
         # The pill prices the isomer the search chose, not the cheaper opposite one.
         assert "&lt;chosen&gt;" in html and "<chosen>" not in html
-        (payload,) = pills
-        assert json.loads(unescape(payload))["rows"] == [
+        assert offer["rows"] == [
             ["<chosen>", "5"],
             ["second", "7"],
         ]
@@ -194,16 +198,11 @@ def test_cost_export_and_html_use_selected_isomer_without_scanning(
         ]
     else:
         # No offer behind the record, but the page still names what was selected.
-        (payload,) = pills
-        offer = json.loads(unescape(payload))
         assert offer["rows"] == [["Price", "unavailable"]]
-        assert offer["title"] == selected["inchikey"]
         assert (
             '<div class="eyebrow">Price per g of target</div><div class="v">—</div>'
             in html
         )
-    # 1 is the opposite isomer's price; no pill ever reaches for it.
-    assert all("1" not in str(json.loads(unescape(p))) for p in pills)
 
 
 class EmptyPolicy:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime
+from html import escape
 from typing import TYPE_CHECKING
 
 from synplan.chem.reaction.routes.io import make_dict
@@ -14,10 +15,17 @@ from synplan.chem.reaction.routes.representation.depiction import (
 )
 from synplan.chem.reaction.routes.route import Route
 from synplan.utils.frames import depict_value
+from synplan.utils.routedraw import ARROW_DEFS, ROUTE_CSS
+from synplan.utils.svgslim import Doc, hidden_defs
 from synplan.utils.visualisation.assets import (
-    BOOTSTRAP_PAGE_HEAD,
-    BOOTSTRAP_PAGE_TAIL,
     BOX_MARK,
+    CLUSTER_PAGE_HEAD,
+    CLUSTER_PAGE_TAIL,
+)
+from synplan.utils.visualisation.route_views import (
+    LAYOUT_CONTROLS,
+    LAYOUT_CSS,
+    route_views,
 )
 
 if TYPE_CHECKING:
@@ -45,23 +53,13 @@ def html_top_routes_cluster(
     total_routes = sum(len(data.get("route_ids", [])) for data in clusters.values())
     total_clusters = len(clusters)
 
-    # Build styled HTML report using Bootstrap
-    html = []
-
-    html.append("<!doctype html><html lang='en'><head>")
-    html.append(
-        "<meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
-    )
-    html.append(
-        "<link href='https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css' rel='stylesheet'>"
-    )
-    now = datetime.now()
-    created_time = now.strftime("%Y-%m-%d %H:%M:%S")
-    html.append("<title>Clustering Results Report</title>")
-    html.append(
-        "<style> svg{max-width:100%;height:auto;} .report-table th,.report-table td{vertical-align:top;border:1px solid #dee2e6;} </style>"
-    )
-    html.append("</head><body><div class='container my-4'>")
+    doc = Doc()
+    html = [
+        CLUSTER_PAGE_HEAD.format(
+            title="Clustering Results Report", route_css=ROUTE_CSS + LAYOUT_CSS
+        )
+    ]
+    created_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     # Report header
     html.append(
         f"""
@@ -77,6 +75,8 @@ def html_top_routes_cluster(
     html.append(f"<p><strong>Target molecule (SMILES):</strong> {target_smiles}</p>")
     html.append(f"<p><strong>Total number of routes:</strong> {total_routes}</p>")
     html.append(f"<p><strong>Total number of clusters:</strong> {total_clusters}</p>")
+    if total_routes:
+        html.append(LAYOUT_CONTROLS)
     # Table header
     html.append(
         "<table class='table report-table'><colgroup><col style='width:5%'><colgroup><col style='width:5%'><col style='width:15%'><col style='width:75%'></colgroup><thead><tr>"
@@ -92,7 +92,7 @@ def html_top_routes_cluster(
             continue
         route_id = route_ids[0]
         # Get SVGs
-        svg = Route.from_tree(tree, route_id).svg(layouts=layouts)
+        route = Route.from_tree(tree, route_id)
         r_cgr = group_data.get("sb_cgr")
         r_cgr_svg = None
         if r_cgr:
@@ -108,17 +108,15 @@ def html_top_routes_cluster(
             )
         html.append("</td>")
         # Best Route cell
-        html.append("<td>")
-        if svg:
-            b64_svg = base64.b64encode(svg.encode("utf-8")).decode()
-            html.append(
-                f"<img src='data:image/svg+xml;base64,{b64_svg}' alt='Route {route_id}' class='img-fluid'/>"
-            )
+        html.append(f'<td aria-label="Route {escape(str(route_id))}">')
+        views, collapsed = route._svg_report_variants(layouts=layouts)
+        html.append(route_views(views, doc, collapsed))
         html.append("</td></tr>")
 
     # Close table and HTML
     html.append("</tbody></table>")
-    html.append("</div></body></html>")
+    html.append(hidden_defs(ARROW_DEFS, doc.defs()))
+    html.append(CLUSTER_PAGE_TAIL)
 
     report_html = "".join(html)
     if html_path:
@@ -216,7 +214,11 @@ def routes_clustering_report(
         font_normal = "<font style='font-weight: normal; font-size: 18px'>"
         font_close = "</font>"
 
-        page_head = BOOTSTRAP_PAGE_HEAD.format(title=f"{title} {label} Routes Report")
+        page_head = CLUSTER_PAGE_HEAD.format(
+            title=escape(f"{title} {label} Routes Report"),
+            route_css=ROUTE_CSS + LAYOUT_CSS,
+        )
+        doc = Doc()
 
         # --- Build HTML Table ---
         table = f"""
@@ -321,7 +323,8 @@ def routes_clustering_report(
                 if using_tree
                 else _json_route(routes_json, route_id)
             )
-            svg = route.svg(layouts=layouts)
+            views, collapsed = route._svg_report_variants(layouts=layouts)
+            svg = route_views(views, doc, collapsed)
             steps = (
                 [step.reaction for step in route]
                 if using_tree
@@ -340,7 +343,13 @@ def routes_clustering_report(
 
         table += "</tbody></table>"
 
-        html = page_head + table + BOOTSTRAP_PAGE_TAIL
+        html = (
+            page_head
+            + LAYOUT_CONTROLS
+            + table
+            + hidden_defs(ARROW_DEFS, doc.defs())
+            + CLUSTER_PAGE_TAIL
+        )
 
         if html_path:
             with open(html_path, "w", encoding="utf-8") as f:

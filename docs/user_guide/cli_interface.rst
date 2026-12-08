@@ -352,3 +352,14 @@ Retrosynthetic planning can be performed in ``SynPlanner``.
     - ``results_dir`` - the path to the directory where the planning results will be stored.
     - ``--reconcile-mapping`` - reconcile atom-map numbering across route steps (slower).
     - ``--export_routes`` - additionally write ``results.json.gz`` + ``manifest.json``.
+
+To try curated rules before policy expansion, add
+``--priority_rules oligo_rules.tsv``. The CLI reads the ``rule_smarts`` column
+of a CSV or TSV in row order. Quote SMARTS containing commas in a CSV.
+The search records these rules as ``priority:0``, ``priority:1``, and so on.
+Curated rules try all matching orientations and remove matched atoms omitted
+from the replacement.
+
+Passing the table enables ``tree.use_priority`` when the setting is omitted.
+If your config explicitly disables priority rules, enable it before supplying
+a table.

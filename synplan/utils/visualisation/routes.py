@@ -30,6 +30,11 @@ from synplan.utils.visualisation.assets import (
     REPORT_JS,
     ROLE_LEGEND,
 )
+from synplan.utils.visualisation.route_views import (
+    LAYOUT_CONTROLS,
+    LAYOUT_CSS,
+    route_views,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -364,8 +369,7 @@ def _assessment_steps(route, index):
         rows.append(
             f'<tr id="assessment-route-{index}-step-{number}">'
             f"<td>{number}</td><td>{rank}</td><td>{_badge(annotation)}</td>"
-            f"<td>{'Yes' if annotation['alert'] else 'No'}</td>"
-            f'<td class="mono">{escape(annotation["product_inchikey"])}</td></tr>'
+            f"<td>{'Yes' if annotation['alert'] else 'No'}</td></tr>"
         )
     score = route.assessment
     combined = (
@@ -379,7 +383,7 @@ def _assessment_steps(route, index):
         f"<caption>Forward route score: {_number(score['forward_score'])}{combined}"
         " · step numbers match the drawing</caption>"
         "<thead><tr><th>Step</th><th>Top-k rank</th><th>Step score</th>"
-        "<th>Alert</th><th>Product InChIKey · stereo-free</th></tr></thead>"
+        "<th>Alert</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
         '<a href="#assessment-overview">Back to score overview ↑</a></div>'
     )
@@ -466,7 +470,9 @@ def routes_report_html(
     leaf, and most of those are one step deep, so filter before you draw
     (``[r for r in tree.routes(solved_only=False) if len(r) > 2]``).
 
-    Each route gets one drawing; the disc a step is drawn on carries its number, 1
+    Choose a tree or snake drawing and compact or normal spacing for every route.
+    The collapse control groups identical sibling branches when present.
+    The disc a step is drawn on carries its number, 1
     being the first reaction performed. Unresolved leaves -- the molecules the
     search could not buy -- are drawn in the red ``oos`` role. Each route header
     carries Zoom (wheel to scale, drag to pan once open) and SVG/PNG export, which
@@ -560,6 +566,7 @@ def routes_report_html(
                 )
             provenance = route.provenance
             pills, per_gram = _route_prices(route, vendors, prices=prices)
+            views, collapsed = route._svg_report_variants(layouts=layouts, prices=pills)
             cost = (
                 '<div class="kv"><div class="eyebrow">Price per g of target</div>'
                 f'<div class="v">{per_gram}</div></div>'
@@ -587,7 +594,7 @@ def routes_report_html(
                 '<button class="act" data-act="png">PNG</button></div></div>'
                 + _assessment_steps(route, index)
                 + '<div class="draw">'
-                f"{doc.route(route.svg(standalone=False, layouts=layouts, prices=pills))}"
+                f"{route_views(views, doc, collapsed)}"
                 f"</div>{rows}</section>"
             )
 
@@ -595,7 +602,7 @@ def routes_report_html(
             '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
             "<title>Retrosynthetic Routes Report</title>\n"
-            f"<style>{ROUTE_CSS}{REPORT_CSS}{ASSESSMENT_CSS if assessed else ''}</style>\n"
+            f"<style>{ROUTE_CSS}{REPORT_CSS}{LAYOUT_CSS}{ASSESSMENT_CSS if assessed else ''}</style>\n"
             "</head>\n<body>\n"
             + hidden_defs(ARROW_DEFS, doc.defs())
             + '<div class="wrap">'
@@ -605,6 +612,7 @@ def routes_report_html(
                 stats,
             )
             + (_assessment_overview(routes, route_labels) if assessed else "")
+            + (LAYOUT_CONTROLS if routes else "")
             + "".join(body)
             + "</div>\n<script>"
             + REPORT_JS

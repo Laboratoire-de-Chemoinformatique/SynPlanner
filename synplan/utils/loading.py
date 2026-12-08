@@ -1,6 +1,7 @@
 """Module containing functions for loading reaction rules, building blocks and
 retrosynthetic models."""
 
+import csv
 import functools
 import logging
 import pickle
@@ -331,6 +332,54 @@ def _load_rules_tsv(
                     f"  error: {type(err).__name__}: {err}"
                 ) from err
     return RuleLibrary(reactors, vocabulary_digest)
+
+
+def load_priority_rules(file: str | Path) -> dict[str, list[CanonicalRetroReactor]]:
+    """Load an ordered CSV or TSV priority set from its rule_smarts column."""
+    path = Path(file)
+    suffix = path.suffix.lower()
+    if suffix not in {".csv", ".tsv"}:
+        raise ValueError("Priority rules must be supplied as a .csv or .tsv file")
+    rules = []
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        # Published TSVs can have reaction_indices larger than CSV's field limit.
+        rows = (
+            csv.reader(stream, strict=True)
+            if suffix == ".csv"
+            else (line.rstrip("\r\n").split("\t") for line in stream)
+        )
+        try:
+            header = next(rows, [])
+            if "rule_smarts" not in header:
+                raise ValueError(f"Missing rule_smarts column in {path}")
+            column = header.index("rule_smarts")
+            for number, row in enumerate(rows, 2):
+                if not row or row == [""]:
+                    continue
+                smarts = row[column].strip() if column < len(row) else ""
+                try:
+                    if not smarts:
+                        raise ValueError("Missing rule_smarts")
+                    if reaction_string_mapping_status(smarts) == "unmapped":
+                        raise ValueError("Rule is unmapped")
+                    reaction = _parse_reaction_rule(smarts)
+                    rules.append(
+                        CanonicalRetroReactor(
+                            patterns=tuple(reaction.reactants),
+                            products=tuple(reaction.products),
+                            delete_atoms=True,
+                            automorphism_filter=False,
+                        )
+                    )
+                except Exception as err:
+                    raise ValueError(
+                        f"{path}, row {number}, {smarts!r}: {err}"
+                    ) from err
+        except csv.Error as err:
+            raise ValueError(f"Invalid CSV in {path}: {err}") from err
+    if not rules:
+        raise ValueError(f"Priority rules file {path} is empty")
+    return {"priority": rules}
 
 
 def _parse_reaction_rule(smarts_str: str) -> ReactionContainer:

@@ -84,6 +84,44 @@ reaction steps. Generated benchmark data and round-trip result folders are
 local artifacts and should not be committed.
 
 
+Drawing a route
+===============
+
+The default notebook display and ``route.svg()`` use a compact tree. Molecules
+keep their drawing scale while branches share unused vertical space. Compact
+tree spacing uses 5 px of box padding, a 20 px row gap, and a 50 px column gap.
+Use ``compact=False`` for the spacious tree.
+
+For a long synthesis, use ``layout="snake"`` to wrap the drawing into rows.
+Read the first row from left to right and follow each turn down to the next
+row. The target is on the last row. Dashed connectors carry precursors
+between rows. A reaction's local inputs and its arrow into the product are
+solid. Molecules and labels stay upright on rows that read right to left.
+
+.. code-block:: python
+
+    from IPython.display import SVG, display
+
+    display(SVG(route.svg()))                               # Compact tree
+    display(SVG(route.svg(compact=False)))                  # Spacious tree
+    display(SVG(route.svg(layout="snake")))                 # Compact snake
+    display(SVG(route.svg(layout="snake", compact=False)))  # Spacious snake
+
+For custom spacing, ``box_pad``, ``row_gap``, and ``col_gap`` accept pixel
+values that override the preset, for example ``route.svg(row_gap=24)``.
+
+Use ``route.svg(collapse_identical_branches=True)`` to draw identical inputs
+to the same reaction as one branch. For example, ×2 means that the entire
+depicted branch occurs twice. Two intermediates made from different precursors
+are drawn separately. When atom-map labels are displayed, those labels must
+also match. Hover over a grouped reaction number to see which original steps
+it represents in the assessment table.
+
+Planning and clustering HTML reports offer the same option through **Collapse
+identical branches**. It starts unchecked and works with either **Route layout**
+and either spacing. Zoom and SVG/PNG downloads use the drawing currently on
+screen. The controls work offline.
+
 Typed Route APIs
 ================
 
