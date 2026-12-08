@@ -32,7 +32,7 @@ WORKERS = (
     "synplan.ml.training.reinforcement.run_updating",
     "run_search",
     "load_policy_function",
-    "load_planning_reaction_rules",
+    "load_reaction_rules",
     "load_building_blocks",
     "classify_file",
     "synthonise_file",

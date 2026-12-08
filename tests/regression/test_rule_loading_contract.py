@@ -26,7 +26,7 @@ from chython.reactor.reactor import Reactor
 
 from synplan.chem.reaction import apply_reaction_rule
 from synplan.chem.reaction_rules.extraction import extract_rules_from_reactions
-from synplan.utils.loading import load_planning_reaction_rules, load_reaction_rules
+from synplan.utils.loading import load_priority_rules, load_reaction_rules
 
 _SHIPPED_COMPONENT_LOCAL_CX_RULES = (
     "[c:1]-[C:2](-[O:3])=[O:8]>>[c:1]-[C:2]-[O:3]."
@@ -162,20 +162,6 @@ def test_load_reaction_rules_legacy_pickle_unpacks_priority_tuples(tmp_path: Pat
         )
 
 
-def test_cli_policy_pickle_keeps_cached_programmatic_rules(tmp_path):
-    path = tmp_path / "policy.pickle"
-    compiled = Reactor.from_smarts("[C:1]-[Cl:2]>>[C:1]", delete_atoms=True)
-    with path.open("wb") as stream:
-        pickle.dump([(compiled, 1)], stream)
-
-    (programmatic,) = load_reaction_rules(path)
-    (planning,) = load_planning_reaction_rules(path)
-
-    assert programmatic._automorphism_filter is True
-    assert planning._automorphism_filter is False
-    assert planning._to_delete == programmatic._to_delete == {2}
-
-
 @pytest.mark.parametrize(
     ("rule_smarts", "target_smiles"),
     zip(
@@ -227,24 +213,33 @@ def test_shipped_tempo_rule_keeps_radical_on_tempo_oxygen(
     ) == [(), ("O",)]
 
 
-def test_loader_accepts_side_global_cx_radical_block(tmp_path: Path):
+@pytest.fixture(params=["policy", "priority"])
+def load_table_rules(request):
+    if request.param == "priority":
+        return lambda file: load_priority_rules(file)["priority"]
+    return load_reaction_rules
+
+
+def test_loader_accepts_side_global_cx_radical_block(tmp_path: Path, load_table_rules):
     """Fall back to whole-reaction parsing for side-global CX atom indices."""
     side_global_rule = "[C;D1:1].[C;D1:2] |^1:1|>>[C:1]-[C:2]"
     rules_path = tmp_path / "side_global_cx_rule.tsv"
     _write_rules_tsv(rules_path, (side_global_rule,))
 
-    (loaded,) = load_reaction_rules(str(rules_path))
+    (loaded,) = load_table_rules(str(rules_path))
 
     assert str(loaded) == "[C;D1:1].[C;D1:2] |^1:0|>>[C:1]-[C:2]"
 
 
-def test_loader_assigns_reaction_wide_numbers_to_unmapped_atoms(tmp_path: Path):
+def test_loader_assigns_reaction_wide_numbers_to_unmapped_atoms(
+    tmp_path: Path, load_table_rules
+):
     """Bare atoms must not collide with explicit maps in other components."""
     partially_mapped_rule = "[O].[C:1]>>[N]-[C:1]"
     rules_path = tmp_path / "partially_mapped_rule.tsv"
     _write_rules_tsv(rules_path, (partially_mapped_rule,))
 
-    (loaded,) = load_reaction_rules(str(rules_path))
+    (loaded,) = load_table_rules(str(rules_path))
 
     assert tuple(tuple(query.atoms_numbers) for query in loaded._patterns) == (
         (2,),

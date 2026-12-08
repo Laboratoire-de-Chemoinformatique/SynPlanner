@@ -353,18 +353,13 @@ Retrosynthetic planning can be performed in ``SynPlanner``.
     - ``--reconcile-mapping`` - reconcile atom-map numbering across route steps (slower).
     - ``--export_routes`` - additionally write ``results.json.gz`` + ``manifest.json``.
 
-To try an ordered table of curated rules before the policy, add
-``--priority_rules oligo_rules.tsv --priority-source X`` to the planning
-command. The table can be TSV or CSV and must have a ``rule_smarts`` header.
-In CSV, quote SMARTS that contain commas. The source name identifies the
-curated rules in the search statistics.
+To try curated rules before policy expansion, add
+``--priority_rules oligo_rules.tsv``. The CLI reads the ``rule_smarts`` column
+of a CSV or TSV in row order. Quote SMARTS containing commas in a CSV.
+The search records these rules as ``priority:0``, ``priority:1``, and so on.
+Curated rules try all matching orientations and remove matched atoms omitted
+from the replacement.
 
-Providing the table enables priority search when ``tree.use_priority`` is
-omitted. An explicit ``true`` requires a table and an explicit ``false``
-conflicts with one. Use ``tree.priority_rule_multiapplication`` to control
-repeated application to a precursor.
-
-CLI planning disables automorphism filtering for both rule sets, including
-policy rules used during rollout. This allows different orientations on the
-same target atoms. Curated rules remove matched atoms omitted from the
-replacement, as required by the cyclic oligo furan rule.
+Passing the table enables ``tree.use_priority`` when the setting is omitted.
+If your config explicitly disables priority rules, enable it before supplying
+a table.
