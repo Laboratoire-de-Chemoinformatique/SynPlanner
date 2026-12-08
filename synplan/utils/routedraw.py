@@ -47,7 +47,8 @@ __all__ = [
 #: Depiction units to px, and the white margin between a depiction and its frame.
 PX_PER_UNIT = 26.0
 BOX_PAD = 9.0
-COUNT_BAND = 14.0  # space inside the box for the sibling multiplicity
+COUNT_FONT_SIZE = 16.5
+COUNT_BAND = COUNT_FONT_SIZE + 3.0  # space above the molecule for the multiplicity
 ROW_GAP = 34.0  # 18 for air plus 16 for the caption band above a box
 PILL_H = 17.0  # the chip under a box
 PILL_GAP = 7.0  # air between the box and its chip
@@ -74,7 +75,7 @@ ROUTE_CSS = (
     f".sp-tag{{font-family:{_FONT};font-size:8.5px;font-weight:700;letter-spacing:.5px}}"
     ".sp-num{text-anchor:middle;dominant-baseline:central;font-weight:700;fill:#fff;"
     f"font-family:{_FONT};font-size:11px}}"
-    f".sp-multiplicity{{font-family:{_FONT};font-size:11px;font-weight:700;fill:#415169}}"
+    f".sp-multiplicity{{font-family:{_FONT};font-size:{COUNT_FONT_SIZE}px;font-weight:700;fill:#415169}}"
     ".sp-price>rect{fill:#eef5f1;stroke:#9dbcae;stroke-width:1}"
     f".sp-price>text{{font-family:{_FONT};font-size:11px;font-weight:600;"
     "fill:#37624f;dominant-baseline:central}"
@@ -299,11 +300,11 @@ def _collapsed_tree(root: Node, prices: Prices) -> Node | None:
 def _geometry_copy(node: Node, box_pad: float) -> Node:
     """Copy the positioning nodes while sharing the source molecules and depictions."""
     placed = copy(node)
-    placed.w += 2 * box_pad
     placed.h += 2 * box_pad
     if getattr(node, "multiplicity", 1) > 1:
-        placed.w = max(placed.w, 8.0 * (1 + len(str(node.multiplicity))) + 6.0)
         placed.h += COUNT_BAND
+    else:
+        placed.w += 2 * box_pad
     placed.children = [_geometry_copy(child, box_pad) for child in node.children]
     return placed
 
@@ -389,17 +390,27 @@ def _to_svg(
             f'stroke-width="{stroke_width}"{occurrence}/>'
         )
         count_band = 0.0
+        x_pad = box_pad
         if getattr(node, "multiplicity", 1) > 1:
             count_band = COUNT_BAND
+            x_pad = 0.0
+            label = f"\N{MULTIPLICATION SIGN}{node.multiplicity}"
+            # Fit unusually long counts inside a narrow molecule's own frame.
+            available = max(1.0, node.w - 6.0)
+            fit = (
+                f' textLength="{available:.1f}" lengthAdjust="spacingAndGlyphs"'
+                if len(label) * COUNT_FONT_SIZE * 0.75 > available
+                else ""
+            )
             parts.append(
-                f'<text x="{node.x + node.w - 3:.1f}" y="{node.y + 11:.1f}" '
+                f'<text x="{node.x + node.w - 3:.1f}" y="{node.y + COUNT_FONT_SIZE:.1f}" '
                 f'class="sp-multiplicity" text-anchor="end" '
-                f'data-multiplicity="{node.multiplicity}">\N{MULTIPLICATION SIGN}{node.multiplicity}</text>'
+                f'data-multiplicity="{node.multiplicity}"{fit}>{label}</text>'
             )
         inner, box = depicts[node.key]
         parts.append(
-            f'<svg x="{node.x + box_pad:.1f}" y="{node.y + box_pad + count_band:.1f}" '
-            f'width="{max(1.0, node.w - 2 * box_pad):.1f}" '
+            f'<svg x="{node.x + x_pad:.1f}" y="{node.y + box_pad + count_band:.1f}" '
+            f'width="{max(1.0, node.w - 2 * x_pad):.1f}" '
             f'height="{max(1.0, node.h - 2 * box_pad - count_band):.1f}" '
             f'viewBox="{box[0]} {box[1]} {box[2]} {box[3]}">{inner}</svg>'
         )
@@ -475,7 +486,7 @@ def draw_route(
         is and where it came from is the caller's business, never this module's.
     :param layout: Use the layered tree or wrap branches in snake rows.
     :param compact: Pack branches more tightly without changing molecule scale.
-    :param box_pad: Padding inside each molecule box in pixels; overrides the preset.
+    :param box_pad: Inner padding in pixels. Grouped boxes apply it vertically only.
     :param row_gap: Vertical gap between subtrees in pixels; overrides the preset.
         Price captions reserve their additional band independently.
     :param col_gap: Horizontal connector gap in pixels; overrides the preset.

@@ -294,6 +294,13 @@ def test_nested_repeats_keep_local_counts_and_all_original_step_numbers():
             "\N{MULTIPLICATION SIGN}2",
             "\N{MULTIPLICATION SIGN}2",
         ]
+        scene = list(visible.find(f"{_SVG}g"))
+        for i, label in enumerate(scene):
+            if "data-multiplicity" in label.attrib:
+                frame, molecule = scene[i - 1], scene[i + 1]
+                assert frame.get("x") == molecule.get("x")
+                assert frame.get("width") == molecule.get("width")
+                assert float(label.attrib["y"]) < float(molecule.attrib["y"])
         associations = visible.findall(".//*[@data-step-numbers]")
         assert {
             tuple(map(int, node.get("data-step-numbers").split()))
