@@ -37,6 +37,7 @@ __all__ = [
     "Prices",
     "RouteLayout",
     "draw_route",
+    "draw_route_report_variants",
     "draw_route_variants",
     "drawable_copy",
     "molecule_svg",
@@ -46,6 +47,7 @@ __all__ = [
 #: Depiction units to px, and the white margin between a depiction and its frame.
 PX_PER_UNIT = 26.0
 BOX_PAD = 9.0
+COUNT_BAND = 14.0  # space inside the box for the sibling multiplicity
 ROW_GAP = 34.0  # 18 for air plus 16 for the caption band above a box
 PILL_H = 17.0  # the chip under a box
 PILL_GAP = 7.0  # air between the box and its chip
@@ -72,6 +74,7 @@ ROUTE_CSS = (
     f".sp-tag{{font-family:{_FONT};font-size:8.5px;font-weight:700;letter-spacing:.5px}}"
     ".sp-num{text-anchor:middle;dominant-baseline:central;font-weight:700;fill:#fff;"
     f"font-family:{_FONT};font-size:11px}}"
+    f".sp-multiplicity{{font-family:{_FONT};font-size:11px;font-weight:700;fill:#415169}}"
     ".sp-price>rect{fill:#eef5f1;stroke:#9dbcae;stroke-width:1}"
     f".sp-price>text{{font-family:{_FONT};font-size:11px;font-weight:600;"
     "fill:#37624f;dominant-baseline:central}"
@@ -239,11 +242,68 @@ def _route_tree(
     return root, depicts
 
 
+def _collapsed_tree(root: Node, prices: Prices) -> Node | None:
+    """Keep the first of each group of identical sibling subtrees for drawing."""
+    from chython.algorithms.depict import _render_config
+
+    # Intern child signatures bottom-up. A repeated child contributes to its
+    # parent's signature once per occurrence, even if it will draw as one box.
+    signatures = {}
+    groups_by_path = {}
+    mapped = _render_config["mapping"]
+
+    def identify(node):
+        groups = {}
+        for child in node.children:
+            groups.setdefault(identify(child), []).append(child)
+        groups_by_path[node.key] = groups
+        signature = (
+            format(node.mol, "m") if mapped else str(node.mol),
+            node.role,
+            prices.get(id(node.mol)) if prices else None,
+            tuple(sorted((key, len(siblings)) for key, siblings in groups.items())),
+        )
+        return signatures.setdefault(signature, len(signatures))
+
+    identify(root)
+    if not any(
+        len(siblings) > 1
+        for groups in groups_by_path.values()
+        for siblings in groups.values()
+    ):
+        return None
+
+    def representative(occurrences, multiplicity):
+        node = copy(occurrences[0])
+        node.multiplicity = multiplicity
+        if node.children:
+            node.step_numbers = tuple(sorted({item.number for item in occurrences}))
+            # Match descendants by signature so reordered precursors still
+            # retain the right step numbers across the represented branches.
+            node.children = [
+                representative(
+                    [
+                        child
+                        for item in occurrences
+                        for child in groups_by_path[item.key][key]
+                    ],
+                    len(siblings),
+                )
+                for key, siblings in groups_by_path[node.key].items()
+            ]
+        return node
+
+    return representative([root], 1)
+
+
 def _geometry_copy(node: Node, box_pad: float) -> Node:
     """Copy the positioning nodes while sharing the source molecules and depictions."""
     placed = copy(node)
     placed.w += 2 * box_pad
     placed.h += 2 * box_pad
+    if getattr(node, "multiplicity", 1) > 1:
+        placed.w = max(placed.w, 8.0 * (1 + len(str(node.multiplicity))) + 6.0)
+        placed.h += COUNT_BAND
     placed.children = [_geometry_copy(child, box_pad) for child in node.children]
     return placed
 
@@ -269,7 +329,7 @@ def _tree_connectors(links):
             f'<path d="M{lane:.1f} {py:.1f} H{px:.1f}" class="sp-lead" '
             f'marker-end="url(#sp-arrow)"/>'
         )
-        badges.append((lane, py, edge["node"].number))
+        badges.append((lane, py, edge["node"]))
     return parts, badges
 
 
@@ -289,7 +349,7 @@ def _snake_connectors(links):
             f'<path d="{path_data(edge.lead)}" class="sp-lead" '
             f'marker-end="url(#sp-arrow)"/>'
         )
-        badges.append((*edge.junction, edge.node.number))
+        badges.append((*edge.junction, edge.node))
     return parts, badges
 
 
@@ -297,7 +357,7 @@ def _to_svg(
     nodes: list[Node],
     depicts: dict,
     connectors: list[str],
-    badges: list[tuple[float, float, int]],
+    badges: list[tuple[float, float, Node]],
     w: float,
     h: float,
     prices: Prices = None,
@@ -328,11 +388,19 @@ def _to_svg(
             f'height="{node.h:.1f}" rx="5" fill="{fill}" stroke="{stroke}" '
             f'stroke-width="{stroke_width}"{occurrence}/>'
         )
+        count_band = 0.0
+        if getattr(node, "multiplicity", 1) > 1:
+            count_band = COUNT_BAND
+            parts.append(
+                f'<text x="{node.x + node.w - 3:.1f}" y="{node.y + 11:.1f}" '
+                f'class="sp-multiplicity" text-anchor="end" '
+                f'data-multiplicity="{node.multiplicity}">\N{MULTIPLICATION SIGN}{node.multiplicity}</text>'
+            )
         inner, box = depicts[node.key]
         parts.append(
-            f'<svg x="{node.x + box_pad:.1f}" y="{node.y + box_pad:.1f}" '
+            f'<svg x="{node.x + box_pad:.1f}" y="{node.y + box_pad + count_band:.1f}" '
             f'width="{max(1.0, node.w - 2 * box_pad):.1f}" '
-            f'height="{max(1.0, node.h - 2 * box_pad):.1f}" '
+            f'height="{max(1.0, node.h - 2 * box_pad - count_band):.1f}" '
             f'viewBox="{box[0]} {box[1]} {box[2]} {box[3]}">{inner}</svg>'
         )
         if node.role in ROLE_CAPTION:
@@ -353,12 +421,20 @@ def _to_svg(
                 f"{escape(label)}</text></g>"
             )
 
-    for lane, py, number in badges:
+    for lane, py, node in badges:
+        numbers = getattr(node, "step_numbers", ())
+        if len(numbers) > 1:
+            parts.append(
+                f'<g data-step-numbers="{" ".join(map(str, numbers))}">'
+                f"<title>Steps {', '.join(map(str, numbers))}</title>"
+            )
         parts.append(
             f'<circle cx="{lane:.1f}" cy="{py:.1f}" r="10.5" fill="#2b3440" '
             f'stroke="#ffffff" stroke-width="2"/>'
-            f'<text x="{lane:.1f}" y="{py:.1f}" class="sp-num">{number}</text>'
+            f'<text x="{lane:.1f}" y="{py:.1f}" class="sp-num">{node.number}</text>'
         )
+        if len(numbers) > 1:
+            parts.append("</g>")
 
     parts.append("</g></svg>")
     return "".join(parts)
@@ -376,6 +452,7 @@ def draw_route(
     box_pad: float | None = None,
     row_gap: float | None = None,
     col_gap: float | None = None,
+    collapse_identical_branches: bool = False,
 ) -> str:
     """Draw one route.
 
@@ -402,9 +479,13 @@ def draw_route(
     :param row_gap: Vertical gap between subtrees in pixels; overrides the preset.
         Price captions reserve their additional band independently.
     :param col_gap: Horizontal connector gap in pixels; overrides the preset.
+    :param collapse_identical_branches: Draw identical sibling subtrees once and
+        label their multiplicity. Hover a merged step disc for its original step numbers.
     :return: The SVG, without ``ROUTE_CSS`` or ``ARROW_DEFS``.
     """
     root, depicts = _route_tree(steps, unresolved, align, layouts, prices)
+    if collapse_identical_branches:
+        root = _collapsed_tree(root, prices) or root
     return _draw_prepared(
         root, depicts, prices, layout, compact, box_pad, row_gap, col_gap
     )
@@ -416,9 +497,34 @@ def draw_route_variants(
     align: bool = True,
     layouts: Layouts = None,
     prices: Prices = None,
+    *,
+    collapse_identical_branches: bool = False,
 ) -> dict[tuple[RouteLayout, bool], str]:
     """Draw all four views using the same oriented molecular artwork."""
     root, depicts = _route_tree(steps, unresolved, align, layouts, prices)
+    if collapse_identical_branches:
+        root = _collapsed_tree(root, prices) or root
+    return _four_views(root, depicts, prices)
+
+
+def draw_route_report_variants(
+    steps: Any,
+    unresolved: Any = (),
+    align: bool = True,
+    layouts: Layouts = None,
+    prices: Prices = None,
+) -> tuple[
+    dict[tuple[RouteLayout, bool], str], dict[tuple[RouteLayout, bool], str] | None
+]:
+    """Share one set of molecule drawings across a report's expanded and collapsed views."""
+    root, depicts = _route_tree(steps, unresolved, align, layouts, prices)
+    collapsed = _collapsed_tree(root, prices)
+    return _four_views(root, depicts, prices), (
+        _four_views(collapsed, depicts, prices) if collapsed is not None else None
+    )
+
+
+def _four_views(root, depicts, prices):
     return {
         (layout, compact): _draw_prepared(root, depicts, prices, layout, compact)
         for layout in ("tree", "snake")

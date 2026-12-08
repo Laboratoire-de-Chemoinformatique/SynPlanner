@@ -17,12 +17,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   beside their reaction. Planning and clustering HTML reports now have
   report-wide layout and spacing controls. Planning report zoom and SVG/PNG
   export use the displayed layout.
+- Route and clustering reports can collapse identical sibling branches in either
+  layout. The drawing shows their multiplicity and retains the original step
+  numbers. In Python, use `route.svg(collapse_identical_branches=True)`.
 
 ### Changed
 
 - Route drawings now default to a compact tree. Branches pack into the space
   between neighboring subtrees while molecules retain their drawing scale.
   Use `route.svg(compact=False)` for the previous tree spacing.
+- Forward-assessment HTML tables show the step, top-k rank, score and alert.
+  The stereo-free product InChIKey remains available in exported predictions.
 
 ## [1.8.0]
 

@@ -109,8 +109,8 @@ def html_top_routes_cluster(
         html.append("</td>")
         # Best Route cell
         html.append(f'<td aria-label="Route {escape(str(route_id))}">')
-        views = route.svg_variants(standalone=False, layouts=layouts)
-        html.append(route_views(views, doc))
+        views, collapsed = route._svg_report_variants(layouts=layouts)
+        html.append(route_views(views, doc, collapsed))
         html.append("</td></tr>")
 
     # Close table and HTML
@@ -323,8 +323,8 @@ def routes_clustering_report(
                 if using_tree
                 else _json_route(routes_json, route_id)
             )
-            views = route.svg_variants(standalone=False, layouts=layouts)
-            svg = route_views(views, doc)
+            views, collapsed = route._svg_report_variants(layouts=layouts)
+            svg = route_views(views, doc, collapsed)
             steps = (
                 [step.reaction for step in route]
                 if using_tree

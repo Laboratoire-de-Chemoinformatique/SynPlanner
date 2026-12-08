@@ -245,6 +245,140 @@ def test_four_route_views_share_depictions_and_keep_repeated_stock():
     }
 
 
+def synthesis_step(product, reactants):
+    return Step(Reaction(reactants, [product]), product)
+
+
+def repeated_branch_route():
+    # Each CO comes from CN and N. Each CN comes from two C and one O.
+    # The second producer lists its reactants in reverse order.
+    top = read_smiles("COCO")
+    intermediates = [read_smiles("CO"), read_smiles("CO")]
+    steps = []
+    for index, intermediate in enumerate(intermediates):
+        precursor = read_smiles("CN")
+        co_reactants = [precursor, read_smiles("N")]
+        cn_reactants = [read_smiles(s) for s in ["C", "C", "O"]]
+        if index:
+            co_reactants.reverse()
+            cn_reactants.reverse()
+        steps.extend(
+            [
+                synthesis_step(precursor, cn_reactants),
+                synthesis_step(intermediate, co_reactants),
+            ]
+        )
+    return Route([*steps, synthesis_step(top, intermediates)])
+
+
+def test_nested_repeats_keep_local_counts_and_all_original_step_numbers():
+    from synplan.utils.svgslim import content_key
+
+    route = repeated_branch_route()
+    original = route.to_json()
+    layouts = {}
+    expanded = route.svg_variants(layouts=layouts)
+    folded = route.svg_variants(layouts=layouts, collapse_identical_branches=True)
+    assert expanded.keys() == folded.keys()
+    expected_groups = {
+        tuple(i for i, step in enumerate(route, 1) if step.product == product)
+        for product in (read_smiles("CO"), read_smiles("CN"))
+    }
+    for (layout, compact), drawing in folded.items():
+        detailed = ET.fromstring(expanded[layout, compact])
+        assert len(detailed.findall(".//*[@class='sp-link']")) == 12
+        assert detailed.find(".//*[@data-multiplicity]") is None
+        visible = ET.fromstring(drawing)
+        assert len(visible.findall(".//*[@class='sp-link']")) == 5
+        assert [node.text for node in visible.findall(".//*[@data-multiplicity]")] == [
+            "\N{MULTIPLICATION SIGN}2",
+            "\N{MULTIPLICATION SIGN}2",
+        ]
+        associations = visible.findall(".//*[@data-step-numbers]")
+        assert {
+            tuple(map(int, node.get("data-step-numbers").split()))
+            for node in associations
+        } == expected_groups
+        for node in associations:
+            assert node.find(f"{_SVG}title") is not None
+        assert len(visible.findall(".//*[@class='sp-num']")) == 3
+        assert content_key(drawing) == content_key(
+            route.svg(
+                layout=layout,
+                compact=compact,
+                layouts=layouts,
+                collapse_identical_branches=True,
+            )
+        )
+    assert route.to_json() == original
+
+
+@pytest.mark.parametrize("right_leaves", [["C", "N"], ["C", "C", "O"]])
+def test_equal_intermediates_with_different_descendants_stay_separate(right_leaves):
+    left, right, top = (read_smiles(s) for s in ("CO", "CO", "COCO"))
+    route = Route(
+        [
+            synthesis_step(left, [read_smiles(s) for s in ("C", "O")]),
+            synthesis_step(right, [read_smiles(s) for s in right_leaves]),
+            synthesis_step(top, [left, right]),
+        ]
+    )
+    drawing = ET.fromstring(route.svg(collapse_identical_branches=True))
+    assert len(drawing.findall(".//*[@class='sp-num']")) == len(route)
+    assert drawing.find(".//*[@data-step-numbers]") is None
+
+
+def test_different_stock_role_offers_stereo_and_visible_atom_maps_stay_separate():
+    from synplan.chem.reaction.routes.representation.depiction import (
+        _temporary_render_config,
+    )
+    from synplan.utils.routedraw import draw_route
+
+    left, right, top = (
+        read_smiles(s) for s in ("[CH3:1][OH:2]", "[CH3:8][OH:9]", "COCO")
+    )
+    step = synthesis_step(top, [left, right])
+
+    def multiplicities(steps, unresolved=(), prices=None):
+        drawing = draw_route(
+            steps, unresolved, prices=prices, collapse_identical_branches=True
+        )
+        return [
+            n.text for n in ET.fromstring(drawing).findall(".//*[@data-multiplicity]")
+        ]
+
+    with _temporary_render_config(mapping=False):
+        assert multiplicities([step]) == ["\N{MULTIPLICATION SIGN}2"]
+        assert multiplicities([step], [left]) == []
+        prices = {id(left): ("$4", "offer-A"), id(right): ("$4", "offer-B")}
+        assert multiplicities([step], prices=prices) == []
+        prices[id(right)] = prices[id(left)]
+        assert multiplicities([step], prices=prices) == ["\N{MULTIPLICATION SIGN}2"]
+        stereo_pair = [read_smiles(s) for s in ("N[C@H](C)O", "N[C@@H](C)O")]
+        assert multiplicities([synthesis_step(top, stereo_pair)]) == []
+    with _temporary_render_config(mapping=True):
+        assert multiplicities([step]) == []
+
+
+def test_reports_offer_collapsed_view_and_keep_full_step_list(monkeypatch):
+    from synplan.utils.visualisation import html_top_routes_cluster, routes_report_html
+
+    route = repeated_branch_route()
+    detail = routes_report_html([route], None)
+    monkeypatch.setattr(Route, "from_tree", lambda tree, rid: route)
+    clustered = html_top_routes_cluster(
+        {"1": {"route_ids": [1]}}, None, str(route.target)
+    )
+    for page in [detail, clustered]:
+        assert page.count('id="sp-route-collapse"') == 1
+        assert page.count('<div data-branches="collapsed">') == 2
+        assert page.count('<div data-branches="expanded">') == 2
+        assert page.count('<div data-spacing="compact"><svg') == 4
+        assert page.count('<div data-spacing="normal"><svg') == 4
+    for number in range(1, len(route) + 1):
+        assert detail.count(f'<div class="disc">{number}</div>') == 1
+
+
 def test_snake_keeps_embedding_and_explicit_spacing(route):
     embedded = ET.fromstring(route.svg(layout="snake", standalone=False))
     assert embedded.find(f"{_SVG}defs") is None

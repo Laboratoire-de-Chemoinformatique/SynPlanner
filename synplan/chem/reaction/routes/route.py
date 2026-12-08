@@ -33,6 +33,7 @@ from synplan.utils.routedraw import (
     Prices,
     RouteLayout,
     draw_route,
+    draw_route_report_variants,
     draw_route_variants,
 )
 
@@ -573,6 +574,7 @@ class Route:
         *,
         layout: RouteLayout = "tree",
         compact: bool = True,
+        collapse_identical_branches: bool = False,
         box_pad: float | None = None,
         row_gap: float | None = None,
         col_gap: float | None = None,
@@ -590,6 +592,8 @@ class Route:
             leaf's box. See :func:`~synplan.utils.routedraw.draw_route`.
         :param layout: Draw a layered tree or wrap the route across snake rows.
         :param compact: Reduce padding/gaps and pack branches without shrinking molecules.
+        :param collapse_identical_branches: Draw matching sibling precursor subtrees
+            once and label their multiplicity. Applies to tree and snake layouts.
         :param box_pad: Optional pixel padding inside boxes, overriding the preset.
         :param row_gap: Optional pixel gap between subtrees, overriding the preset.
         :param col_gap: Optional pixel gap between columns, overriding the preset.
@@ -603,6 +607,7 @@ class Route:
             prices=prices,
             layout=layout,
             compact=compact,
+            collapse_identical_branches=collapse_identical_branches,
             box_pad=box_pad,
             row_gap=row_gap,
             col_gap=col_gap,
@@ -615,6 +620,8 @@ class Route:
         standalone: bool = True,
         layouts: Layouts = None,
         prices: Prices = None,
+        *,
+        collapse_identical_branches: bool = False,
     ) -> dict[tuple[RouteLayout, bool], str]:
         """Draw tree and snake views at both spacings, sharing molecular depictions.
 
@@ -627,10 +634,17 @@ class Route:
             align=align,
             layouts=layouts,
             prices=prices,
+            collapse_identical_branches=collapse_identical_branches,
         )
         return {
             key: self._svg_document(svg, standalone) for key, svg in variants.items()
         }
+
+    def _svg_report_variants(self, *, layouts: Layouts = None, prices: Prices = None):
+        """Embedded report views, with a second set for routes with repeated branches."""
+        return draw_route_report_variants(
+            self.steps, self._unresolved_leaves(), layouts=layouts, prices=prices
+        )
 
     def _unresolved_leaves(self) -> tuple[MoleculeContainer, ...]:
         if not self.unresolved:

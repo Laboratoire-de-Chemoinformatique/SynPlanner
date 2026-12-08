@@ -197,6 +197,11 @@ def test_one_control_set_for_all_route_layouts(page, routes):
     assert page.count('id="sp-route-layout"') == 1
     assert '<option value="tree" selected>' in page
     assert '<input id="sp-route-compact" type="checkbox" checked>' in page
+    assert page.count('id="sp-route-collapse"') == 1
+    assert (
+        "checked" not in re.search(r'<input[^>]*id="sp-route-collapse"[^>]*>', page)[0]
+    )
+    assert "<div data-branches=" not in page  # these routes have no duplicate siblings
     found = sections(page)
     assert len(found) == len(routes)
     for route, section in zip(routes, found):

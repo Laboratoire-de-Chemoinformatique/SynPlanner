@@ -364,11 +364,14 @@ class TestVisualizationSVG:
 def assert_route_views(html, count):
     assert html.count('id="sp-route-layout"') == 1
     assert html.count('id="sp-route-compact"') == 1
+    assert html.count('id="sp-route-collapse"') == 1
     assert html.count('class="sp-route-views"') == count
     assert html.count('<div data-layout="tree">') == count
     assert html.count('<div data-layout="snake">') == count
-    assert html.count('<div data-spacing="compact"><svg') == 2 * count
-    assert html.count('<div data-spacing="normal"><svg') == 2 * count
+    extra = html.count('<div data-branches="collapsed">')
+    assert html.count('<div data-branches="expanded">') == extra
+    assert html.count('<div data-spacing="compact"><svg') == 2 * count + extra
+    assert html.count('<div data-spacing="normal"><svg') == 2 * count + extra
     assert html.count('id="sp-arrow"') == 1
     assert 'xlink:href="#m0-molecule"' in html and 'id="m0-molecule"' in html
     assert "<link " not in html and "<script src" not in html

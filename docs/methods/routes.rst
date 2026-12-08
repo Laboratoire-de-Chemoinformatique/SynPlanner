@@ -110,10 +110,17 @@ solid. Molecules and labels stay upright on rows that read right to left.
 For custom spacing, ``box_pad``, ``row_gap``, and ``col_gap`` accept pixel
 values that override the preset, for example ``route.svg(row_gap=24)``.
 
-In a planning or clustering HTML report, the **Route layout** selector and
-**Compact spacing** checkbox apply to all routes on the page. Planning report
-zoom and SVG/PNG downloads use the layout currently on screen. The controls
-also work when you open the saved report offline.
+Use ``route.svg(collapse_identical_branches=True)`` to draw identical inputs
+to the same reaction as one branch. For example, ×2 means that the entire
+depicted branch occurs twice. Two intermediates made from different precursors
+are drawn separately. When atom-map labels are displayed, those labels must
+also match. Hover over a grouped reaction number to see which original steps
+it represents in the assessment table.
+
+Planning and clustering HTML reports offer the same option through **Collapse
+identical branches**. It starts unchecked and works with either **Route layout**
+and either spacing. Zoom and SVG/PNG downloads use the drawing currently on
+screen. The controls work offline.
 
 Typed Route APIs
 ================

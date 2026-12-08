@@ -1,6 +1,7 @@
 """Route aggregation, persistence, collection scoring and offline reporting."""
 
 import json
+import re
 from copy import deepcopy
 from dataclasses import replace
 from html import escape
@@ -265,7 +266,19 @@ def test_report_filters_step_tables_and_escaping():
     assert "No zero-score steps · 1" in page
     assert "At least one zero-score step · 1" in page
     assert page.count('class="route card"') == 2
-    assert page.count('<tr id="assessment-route-') == 3
+    row_pattern = r'<tr id="assessment-route-\d+-step-\d+">(.*?)</tr>'
+    rows = re.findall(row_pattern, page, re.S)
+    assert len(rows) == 3 and all(row.count("<td>") == 4 for row in rows)
+    assert (
+        "<th>Step</th><th>Top-k rank</th><th>Step score</th><th>Alert</th></tr>" in page
+    )
+    assert "Product InChIKey" not in page
+    for route in routes:
+        for step in route:
+            assert step.forward_prediction["product_inchikey"] == inchi_key(
+                step.product, ignore_stereo=True
+            )
+            assert step.forward_prediction["product_inchikey"] not in page
     assert '<span class="forward-match" title="1">1.000</span>' in page
     assert '<span class="forward-zero" title="No top-10 match">0.000</span>' in page
     assert "data-step-color" not in page
