@@ -1,4 +1,4 @@
-"""The routes report page: self-contained, one drawing per route, numbers that agree.
+"""The routes report page: self-contained, multiple layouts per route, numbers that agree.
 
 The page is handed routes, so the tests hand it routes -- no tree stands in.
 Everything is read back out of the rendered page, never out of the values the
@@ -120,8 +120,23 @@ def sections(page: str) -> list[str]:
     return page.split('<section class="route card">')[1:]
 
 
+def drawings(section: str) -> dict[tuple[str, str], str]:
+    # Each layout group contains its compact and normal SVG in adjacent divs.
+    return {
+        (layout, spacing): svg
+        for layout, group in re.findall(
+            r'<div data-layout="(tree|snake)">(.*?)(?=<div data-layout=|</section>|$)',
+            section,
+            re.S,
+        )
+        for spacing, svg in re.findall(
+            r'<div data-spacing="(compact|normal)">(<svg .*?</svg>)</div>', group, re.S
+        )
+    }
+
+
 def drawing(section: str) -> str:
-    return section.split('<div class="draw">')[1].split("</div>")[0]
+    return drawings(section)["tree", "compact"]
 
 
 def test_page_is_self_contained(page):
@@ -145,9 +160,14 @@ def test_every_drawing_reference_is_defined_on_the_page(page):
     """Export re-inlines what a drawing points at, so nothing may point off-page."""
     defined = set(re.findall(r'<(?:g|marker)[^>]*\bid="([^"]+)"', page))
     for section in sections(page):
-        found = {a or b for a, b in _REFERENCE.findall(drawing(section))}
-        assert found
-        assert found <= defined
+        views = drawings(section)
+        pooled = []
+        for svg in views.values():
+            found = {a or b for a, b in _REFERENCE.findall(svg)}
+            assert found
+            assert found <= defined
+            pooled.append(set(re.findall(r'xlink:href="#([^"]+-molecule)"', svg)))
+        assert pooled[0] and all(ids == pooled[0] for ids in pooled)
 
 
 def test_page_summarises_the_routes_it_was_handed(page, routes):
@@ -173,21 +193,31 @@ def test_search_time_comes_from_the_search_not_the_routes(routes):
     assert ">0.4<" in routes_report_html(routes, None, stats={"search_time": 0.42})
 
 
-def test_one_drawing_per_route(page, routes):
+def test_one_control_set_for_all_route_layouts(page, routes):
+    assert page.count('id="sp-route-layout"') == 1
+    assert '<option value="tree" selected>' in page
+    assert '<input id="sp-route-compact" type="checkbox" checked>' in page
     found = sections(page)
     assert len(found) == len(routes)
     for route, section in zip(routes, found):
         assert f'<div class="v id">{route.provenance.tree_node_id}</div>' in section
-        assert drawing(section).startswith("<svg ")
-        assert drawing(section).count('viewBox="0 0 ') == 1
+        assert set(drawings(section)) == {
+            (layout, spacing)
+            for layout in ("tree", "snake")
+            for spacing in ("compact", "normal")
+        }
+        for svg in drawings(section).values():
+            assert svg.startswith("<svg ")
+            assert svg.count('viewBox="0 0 ') == 1
         assert f'<div class="v">{len(route)}</div>' in section
         assert f'<div class="v">{route.provenance.search_score}</div>' in section
 
 
 def test_discs_number_the_steps_of_the_route(page, routes):
     for route, section in zip(routes, sections(page)):
-        discs = sorted(int(d[4]) for d in _DISC.findall(drawing(section)))
-        assert discs == list(range(1, len(route) + 1))
+        for svg in drawings(section).values():
+            discs = sorted(int(d[4]) for d in _DISC.findall(svg))
+            assert discs == list(range(1, len(route) + 1))
 
 
 def test_the_smiles_list_numbers_the_same_steps_the_discs_do(routes):
@@ -365,8 +395,8 @@ def priced_route() -> Route:
 def test_every_chip_reads_the_same_and_carries_its_own_offers():
     """One label on all of them; what differs is behind the click, not on the chip."""
     page = routes_report_html([priced_route()], None)
-    pills = _PILL.findall(page)
-    assert [label for _, label in pills] == ["show price"] * 2
+    for svg in drawings(sections(page)[0]).values():
+        assert [label for _, label in _PILL.findall(svg)] == ["show price"] * 2
     assert offers_by_key(page) == {
         "AAAAAAAAAAAAAA-UHFFFAOYSA-N": [["MP", "3"], ["CS", "11"]],
         "BBBBBBBBBBBBBB-UHFFFAOYSA-N": [["MC", "2"]],
@@ -397,7 +427,8 @@ def test_an_unpriced_leaf_leaves_the_route_without_a_price():
     assert (
         '<div class="eyebrow">Price per g of target</div><div class="v">—</div>' in page
     )
-    assert len(_PILL.findall(page)) == 1  # the other leaf still wears its own
+    for svg in drawings(sections(page)[0]).values():
+        assert len(_PILL.findall(svg)) == 1  # the other leaf still wears its own
 
 
 def test_prices_off_removes_the_pills_and_the_tile():

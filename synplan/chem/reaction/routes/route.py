@@ -31,7 +31,9 @@ from synplan.utils.routedraw import (
     ROUTE_CSS,
     Layouts,
     Prices,
+    RouteLayout,
     draw_route,
+    draw_route_variants,
 )
 
 if TYPE_CHECKING:
@@ -568,6 +570,12 @@ class Route:
         standalone: bool = True,
         layouts: Layouts = None,
         prices: Prices = None,
+        *,
+        layout: RouteLayout = "tree",
+        compact: bool = True,
+        box_pad: float | None = None,
+        row_gap: float | None = None,
+        col_gap: float | None = None,
     ) -> str:
         """Draw the route as an SVG.
 
@@ -580,16 +588,59 @@ class Route:
             cards. Precursor copies align to their own product when ``align=True``.
         :param prices: Pill label and click payload per leaf id, drawn under the
             leaf's box. See :func:`~synplan.utils.routedraw.draw_route`.
+        :param layout: Draw a layered tree or wrap the route across snake rows.
+        :param compact: Reduce padding/gaps and pack branches without shrinking molecules.
+        :param box_pad: Optional pixel padding inside boxes, overriding the preset.
+        :param row_gap: Optional pixel gap between subtrees, overriding the preset.
+        :param col_gap: Optional pixel gap between columns, overriding the preset.
         """
 
-        unresolved: tuple[MoleculeContainer, ...] = ()
-        if self.unresolved:  # nothing is in an empty set: do not key the leaves
-            unresolved = tuple(
-                leaf for leaf in self.leaves() if molecule_key(leaf) in self.unresolved
-            )
         svg = draw_route(
-            self.steps, unresolved, align=align, layouts=layouts, prices=prices
+            self.steps,
+            self._unresolved_leaves(),
+            align=align,
+            layouts=layouts,
+            prices=prices,
+            layout=layout,
+            compact=compact,
+            box_pad=box_pad,
+            row_gap=row_gap,
+            col_gap=col_gap,
         )
+        return self._svg_document(svg, standalone)
+
+    def svg_variants(
+        self,
+        align: bool = True,
+        standalone: bool = True,
+        layouts: Layouts = None,
+        prices: Prices = None,
+    ) -> dict[tuple[RouteLayout, bool], str]:
+        """Draw tree and snake views at both spacings, sharing molecular depictions.
+
+        Each view is keyed by its layout name and compact flag. Set
+        ``standalone=False`` to embed the drawings on a page with shared definitions.
+        """
+        variants = draw_route_variants(
+            self.steps,
+            self._unresolved_leaves(),
+            align=align,
+            layouts=layouts,
+            prices=prices,
+        )
+        return {
+            key: self._svg_document(svg, standalone) for key, svg in variants.items()
+        }
+
+    def _unresolved_leaves(self) -> tuple[MoleculeContainer, ...]:
+        if not self.unresolved:
+            return ()
+        return tuple(
+            leaf for leaf in self.leaves() if molecule_key(leaf) in self.unresolved
+        )
+
+    @staticmethod
+    def _svg_document(svg: str, standalone: bool) -> str:
         if not standalone:
             return svg
         head = svg.index(">") + 1

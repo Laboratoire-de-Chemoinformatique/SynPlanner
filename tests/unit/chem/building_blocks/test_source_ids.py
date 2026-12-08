@@ -110,7 +110,9 @@ def test_material_variants_keep_source_ids_and_do_not_sell_a_racemate_as_an_enan
     stock.path.unlink()
     html = routes_report_html([detached], None, prices=False)
     payloads = re.findall(r'<g class="sp-price" data-offers="([^"]*)">', html)
-    payload = json.loads(unescape(payloads[0]))
+    assert len(payloads) == 4
+    (encoded,) = set(payloads)
+    payload = json.loads(unescape(encoded))
     assert payload["rows"][0] == [
         source["vendor"],
         {"text": source["id"], "href": url},

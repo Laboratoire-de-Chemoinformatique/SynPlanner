@@ -16,9 +16,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `tree.use_priority`.
 - CLI priority rules remove matched atoms omitted from the replacement. This
   allows a ring-closing rule to retain one carbonyl oxygen and remove the other.
+- Route drawings support an alternating-row snake layout via
+  `route.svg(layout="snake")`. Rows follow synthesis order and keep stock inputs
+  beside their reaction. Planning and clustering HTML reports now have
+  report-wide layout and spacing controls. Planning report zoom and SVG/PNG
+  export use the displayed layout.
 
 ### Changed
 
+- Route drawings now default to a compact tree. Branches pack into the space
+  between neighboring subtrees while molecules retain their drawing scale.
+  Use `route.svg(compact=False)` for the previous tree spacing.
 - CLI planning disables automorphism filtering for both curated and policy
   rules, allowing different orientations on the same target atoms. Expansion
   and rollout share the same compiled policy rules.

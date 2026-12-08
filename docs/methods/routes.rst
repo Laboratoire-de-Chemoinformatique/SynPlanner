@@ -84,6 +84,37 @@ reaction steps. Generated benchmark data and round-trip result folders are
 local artifacts and should not be committed.
 
 
+Drawing a route
+===============
+
+The default notebook display and ``route.svg()`` use a compact tree. Molecules
+keep their drawing scale while branches share unused vertical space. Compact
+tree spacing uses 5 px of box padding, a 20 px row gap, and a 50 px column gap.
+Use ``compact=False`` for the spacious tree.
+
+For a long synthesis, use ``layout="snake"`` to wrap the drawing into rows.
+Read the first row from left to right and follow each turn down to the next
+row. The target is on the last row. Dashed connectors carry precursors
+between rows. A reaction's local inputs and its arrow into the product are
+solid. Molecules and labels stay upright on rows that read right to left.
+
+.. code-block:: python
+
+    from IPython.display import SVG, display
+
+    display(SVG(route.svg()))                               # Compact tree
+    display(SVG(route.svg(compact=False)))                  # Spacious tree
+    display(SVG(route.svg(layout="snake")))                 # Compact snake
+    display(SVG(route.svg(layout="snake", compact=False)))  # Spacious snake
+
+For custom spacing, ``box_pad``, ``row_gap``, and ``col_gap`` accept pixel
+values that override the preset, for example ``route.svg(row_gap=24)``.
+
+In a planning or clustering HTML report, the **Route layout** selector and
+**Compact spacing** checkbox apply to all routes on the page. Planning report
+zoom and SVG/PNG downloads use the layout currently on screen. The controls
+also work when you open the saved report offline.
+
 Typed Route APIs
 ================
 

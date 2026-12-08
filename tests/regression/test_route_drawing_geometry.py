@@ -105,7 +105,8 @@ def test_a_drawn_route_has_bonds_of_one_length(route, align):
     assert max(lengths) <= MAX_BOND
 
 
-def test_drawing_leaves_the_route_molecules_where_the_reactor_put_them(route):
+@pytest.mark.parametrize("compact", [False, True])
+def test_drawing_leaves_the_route_molecules_where_the_reactor_put_them(route, compact):
     """The tree holds these very objects; the drawer may not relayout them."""
 
     molecules = [
@@ -114,5 +115,143 @@ def test_drawing_leaves_the_route_molecules_where_the_reactor_put_them(route):
         for mol in (*step.reaction.reactants, *step.reaction.products)
     ]
     before = {id(mol): coordinates(mol) for mol in molecules}
-    route.svg()
+    route.svg(compact=compact)
     assert {id(mol): coordinates(mol) for mol in molecules} == before
+
+
+def test_compact_spacing_preserves_molecule_scale_and_default_rendering(route):
+    from synplan.utils.svgslim import content_key
+
+    layouts = {}
+    default = route.svg(layouts=layouts, compact=False)
+    compact = route.svg(layouts=layouts, compact=True)
+    normal_root, compact_root = ET.fromstring(default), ET.fromstring(compact)
+    if not all(
+        float(compact_root.get(axis)) < float(normal_root.get(axis))
+        for axis in ("width", "height")
+    ):
+        pytest.fail("Compact rendering did not reduce the canvas")
+    normal_mols = normal_root.find(f"{_SVG}g").findall(f"{_SVG}svg")
+    compact_mols = compact_root.find(f"{_SVG}g").findall(f"{_SVG}svg")
+    for normal, smaller in zip(normal_mols, compact_mols, strict=True):
+        for dimension in ("viewBox", "width", "height"):
+            if normal.get(dimension) != smaller.get(dimension):
+                pytest.fail("Compact rendering resized a molecule")
+    assert content_key(compact) == content_key(route.svg(layouts=layouts))
+    assert content_key(default) == content_key(
+        route.svg(layouts=layouts, compact=False)
+    )
+
+
+def test_explicit_spacing_overrides_compact_preset(route):
+    from synplan.utils.svgslim import content_key
+
+    layouts = {}
+    default = route.svg(layouts=layouts, compact=False)
+    overridden = route.svg(
+        layouts=layouts, compact=True, box_pad=9, row_gap=34, col_gap=74
+    )
+    if content_key(default) != content_key(overridden):
+        pytest.fail("Explicit spacing did not override the compact preset")
+
+
+@pytest.mark.parametrize("prices_enabled", [False, True])
+def test_compact_boxes_and_captions_do_not_overlap(route, prices_enabled):
+    prices = (
+        {id(leaf): ("$10/g", "{}") for leaf in route.leaves()}
+        if prices_enabled
+        else None
+    )
+    drawing = ET.fromstring(route.svg(compact=True, prices=prices))
+    group = drawing.find(f"{_SVG}g")
+    boxes = [
+        tuple(float(rect.get(value)) for value in ("x", "y", "width", "height"))
+        for rect in group.findall(f"{_SVG}rect")
+    ]
+    # Caption and optional price space are part of each box's vertical footprint.
+    band = 31 if prices_enabled else 0
+    for index, (x, y, width, height) in enumerate(boxes):
+        for xx, yy, ww, hh in boxes[index + 1 :]:
+            if (
+                x < xx + ww
+                and xx < x + width
+                and y - 14 < yy + hh + band
+                and yy - 14 < y + height + band
+            ):
+                pytest.fail("Compact boxes or their caption bands overlap")
+
+
+def test_four_route_views_share_depictions_and_keep_repeated_stock():
+    from unittest.mock import patch
+
+    from synplan.utils import routedraw
+    from synplan.utils.svgslim import content_key
+
+    # Distinct intermediates have the same SMILES, and every step buys the same
+    # stock object. Each occurrence still needs its own box and connecting edge.
+    product = read_smiles("CC")
+    stock = read_smiles("O")
+    steps = []
+    for _ in range(10):
+        precursor, product = product, read_smiles("CC")
+        steps.append(Step(Reaction([precursor, stock], [product]), product))
+    route = Route(steps)
+    layouts = {}
+    prices = {id(stock): ("$10/g", '{"source":"catalogue"}')}
+    original = {
+        id(mol): coordinates(mol)
+        for step in steps
+        for mol in (*step.reaction.reactants, step.product)
+    }
+    with patch.object(routedraw, "_depiction", wraps=routedraw._depiction) as depict:
+        views = route.svg_variants(layouts=layouts, prices=prices)
+        assert depict.call_count == len(steps) * 2 + 1
+    assert views.keys() == {
+        (layout, compact) for layout in ("tree", "snake") for compact in (True, False)
+    }
+    for (layout, compact), drawing in views.items():
+        assert content_key(drawing) == content_key(
+            route.svg(layout=layout, compact=compact, layouts=layouts, prices=prices)
+        )
+        xml = ET.fromstring(drawing)
+        ids = [node.get("id") for node in xml.iter() if node.get("id")]
+        assert len(ids) == len(set(ids))
+        assert xml.find(f"{_SVG}defs/{_SVG}marker[@id='sp-arrow']") is not None
+        assert len(xml.findall(".//*[@class='sp-num']")) == len(steps)
+        assert len(xml.findall(".//*[@class='sp-price']")) == len(steps)
+        feeders = xml.findall(".//*[@class='sp-link']")
+        leads = xml.findall(".//*[@class='sp-lead']")
+        assert len(feeders) == len(steps) * 2
+        assert len(leads) == len(steps)
+        assert all(path.get("marker-end") == "url(#sp-arrow)" for path in leads)
+        assert all(path.get("stroke-dasharray") is None for path in leads)
+        if layout == "snake":
+            rows = {
+                r.attrib["data-molecule-path"]: r.attrib["data-row"]
+                for r in xml.findall(f".//{_SVG}rect[@data-molecule-path]")
+            }
+            assert len(rows) == len(steps) * 2 + 1
+            assert len(set(rows.values())) > 1
+            for path in feeders:
+                child = rows[path.attrib["data-reactant-path"]]
+                parent = rows[path.attrib["data-product-path"]]
+                assert (path.get("stroke-dasharray") is not None) == (parent != child)
+        else:
+            assert all(path.get("stroke-dasharray") is None for path in feeders)
+    assert original == {
+        id(mol): coordinates(mol)
+        for step in steps
+        for mol in (*step.reaction.reactants, step.product)
+    }
+
+
+def test_snake_keeps_embedding_and_explicit_spacing(route):
+    embedded = ET.fromstring(route.svg(layout="snake", standalone=False))
+    assert embedded.find(f"{_SVG}defs") is None
+    assert embedded.find(f"{_SVG}style") is None
+    roomy = ET.fromstring(
+        route.svg(layout="snake", box_pad=14, row_gap=50, col_gap=140)
+    )
+    assert float(roomy.get("width")) > float(embedded.get("width"))
+    with pytest.raises(ValueError, match="layout"):
+        route.svg(layout="layered")

@@ -156,7 +156,7 @@ def test_rendering_restores_global_settings_and_shared_geometry(monkeypatch):
     def broken_svg(*args, **kwargs):
         raise RuntimeError("render failure")
 
-    monkeypatch.setattr(Route, "svg", broken_svg)
+    monkeypatch.setattr(Route, "svg_variants", broken_svg)
     with pytest.raises(RuntimeError, match="render failure"):
         routes_report_html([route], None, aam=not before["mapping"])
     assert _render_config == before

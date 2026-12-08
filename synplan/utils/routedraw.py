@@ -9,15 +9,19 @@ page showing these must also carry :data:`ROUTE_CSS` and one copy of
 from __future__ import annotations
 
 import re
+from copy import copy
 from html import escape
-from math import cos, radians, sin
-from typing import TYPE_CHECKING, Any
+from math import cos, isfinite, radians, sin
+from typing import TYPE_CHECKING, Any, Literal
 
 from synplan.utils.align2d import align_molecule
-from synplan.utils.routelayout import Node, edges, layout, walk
+from synplan.utils.routelayout import Node, edges, walk
+from synplan.utils.routelayout import layout as tree_layout
 
 if TYPE_CHECKING:
     from chython.containers.molecule import MoleculeContainer
+
+RouteLayout = Literal["tree", "snake"]
 
 #: One cleaned geometry per molecule: mapped SMILES -> atom number -> (x, y).
 Layouts = dict[str, dict[int, tuple[float, float]]] | None
@@ -31,7 +35,9 @@ __all__ = [
     "ROUTE_CSS",
     "Layouts",
     "Prices",
+    "RouteLayout",
     "draw_route",
+    "draw_route_variants",
     "drawable_copy",
     "molecule_svg",
     "orient_route",
@@ -179,7 +185,11 @@ def _drawable_copies(steps: Any, layouts: Layouts) -> dict[int, MoleculeContaine
 
 
 def _route_tree(
-    steps: Any, unresolved: Any, align: bool, layouts: Layouts = None
+    steps: Any,
+    unresolved: Any,
+    align: bool,
+    layouts: Layouts = None,
+    prices: Prices = None,
 ) -> tuple[Node, dict]:
     copies = _drawable_copies(steps, layouts)
     # Align drawing copies, leaving the shared base geometry untouched.
@@ -197,14 +207,20 @@ def _route_tree(
     red = {id(mol) for mol in unresolved}
     depicts = {}
 
-    def build(mol: MoleculeContainer) -> Node:
+    def build(mol: MoleculeContainer, key: str) -> Node:
+        # A molecule can occur twice in this tree. Chython gives each drawing
+        # its own mask IDs; keep each occurrence's artwork across layout variants.
         svg, box = _depiction(copies[id(mol)])
-        depicts[id(mol)] = (svg, box)
-        node = Node(
-            key=str(mol),
-            w=box[2] * PX_PER_UNIT + 2 * BOX_PAD,
-            h=box[3] * PX_PER_UNIT + 2 * BOX_PAD,
+        inner = svg[svg.index(">", svg.index("<svg")) + 1 : svg.rindex("</svg>")]
+        depicts[key] = (inner, box)
+        node = Node(key, box[2] * PX_PER_UNIT, box[3] * PX_PER_UNIT)
+        node.mapped_atoms = frozenset(
+            (number, atom.atomic_number)
+            for number, atom in mol.atoms()
+            if atom.atomic_number > 1 and getattr(atom, "_parsed_mapping", None)
         )
+        offer = prices.get(id(mol)) if prices else None
+        node.price_width = 24.0 + 6.4 * len(offer[0]) if offer else 0.0
         node.mol = mol
         made = by_product.get(id(mol))
         if made is None:
@@ -212,33 +228,29 @@ def _route_tree(
         else:
             node.number, step = made
             node.role = "int"
-            node.children = [build(m) for m in step.reaction.reactants]
+            node.children = [
+                build(reactant, f"{key}.{index}")
+                for index, reactant in enumerate(step.reaction.reactants)
+            ]
         return node
 
-    root = build(steps[-1].product)
+    root = build(steps[-1].product, "0")
     root.role = "target"
     return root, depicts
 
 
-def _to_svg(
-    root: Node,
-    depicts: dict,
-    links: list[dict],
-    w: float,
-    h: float,
-    prices: Prices = None,
-) -> str:
-    top = 16.0  # room for the role caption drawn above a box
-    bottom = PRICE_BAND if prices else 0.0  # the last row's pill hangs below h
-    margin = 14.0  # frame strokes are centred on the box edge; keep them on the canvas
-    width, height = w + 2 * margin, h + top + bottom + 2 * margin
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" '
-        f'xmlns:xlink="http://www.w3.org/1999/xlink" width="{width:.0f}" '
-        f'height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}">',
-        f'<g transform="translate({margin:.0f},{top + margin:.0f})">',
-    ]
+def _geometry_copy(node: Node, box_pad: float) -> Node:
+    """Copy the positioning nodes while sharing the source molecules and depictions."""
+    placed = copy(node)
+    placed.w += 2 * box_pad
+    placed.h += 2 * box_pad
+    placed.children = [_geometry_copy(child, box_pad) for child in node.children]
+    return placed
 
+
+def _tree_connectors(links):
+    parts = []
+    badges = []
     for edge in links:
         lane, (px, py) = edge["lane"], edge["parent"]
         for cx, cy in edge["children"]:
@@ -257,20 +269,70 @@ def _to_svg(
             f'<path d="M{lane:.1f} {py:.1f} H{px:.1f}" class="sp-lead" '
             f'marker-end="url(#sp-arrow)"/>'
         )
+        badges.append((lane, py, edge["node"].number))
+    return parts, badges
 
-    for node in [root, *walk(root)]:
+
+def _snake_connectors(links):
+    from synplan.utils.routesnake import path_data
+
+    parts = []
+    badges = []
+    for edge in links:
+        for key, points in edge.inputs:
+            dash = ' stroke-dasharray="6 4"' if key in edge.wrapped_inputs else ""
+            parts.append(
+                f'<path d="{path_data(points)}" class="sp-link" '
+                f'data-reactant-path="{key}" data-product-path="{edge.node.key}"{dash}/>'
+            )
+        parts.append(
+            f'<path d="{path_data(edge.lead)}" class="sp-lead" '
+            f'marker-end="url(#sp-arrow)"/>'
+        )
+        badges.append((*edge.junction, edge.node.number))
+    return parts, badges
+
+
+def _to_svg(
+    nodes: list[Node],
+    depicts: dict,
+    connectors: list[str],
+    badges: list[tuple[float, float, int]],
+    w: float,
+    h: float,
+    prices: Prices = None,
+    box_pad: float = BOX_PAD,
+) -> str:
+    top = 16.0  # room for the role caption drawn above a box
+    bottom = PRICE_BAND if prices else 0.0  # the last row's pill hangs below h
+    margin = 14.0  # frame strokes are centred on the box edge; keep them on the canvas
+    width, height = w + 2 * margin, h + top + bottom + 2 * margin
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'xmlns:xlink="http://www.w3.org/1999/xlink" width="{width:.0f}" '
+        f'height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}">',
+        f'<g transform="translate({margin:.0f},{top + margin:.0f})">',
+    ]
+
+    parts.extend(connectors)
+
+    for node in nodes:
         fill, stroke, stroke_width = ROLE_STYLE[node.role]
+        occurrence = (
+            f' data-molecule-path="{node.key}" data-row="{node.row_index}"'
+            if hasattr(node, "row_index")
+            else ""
+        )
         parts.append(
             f'<rect x="{node.x:.1f}" y="{node.y:.1f}" width="{node.w:.1f}" '
             f'height="{node.h:.1f}" rx="5" fill="{fill}" stroke="{stroke}" '
-            f'stroke-width="{stroke_width}"/>'
+            f'stroke-width="{stroke_width}"{occurrence}/>'
         )
-        svg, box = depicts[id(node.mol)]
-        inner = svg[svg.index(">", svg.index("<svg")) + 1 : svg.rindex("</svg>")]
+        inner, box = depicts[node.key]
         parts.append(
-            f'<svg x="{node.x + BOX_PAD:.1f}" y="{node.y + BOX_PAD:.1f}" '
-            f'width="{max(1.0, node.w - 2 * BOX_PAD):.1f}" '
-            f'height="{max(1.0, node.h - 2 * BOX_PAD):.1f}" '
+            f'<svg x="{node.x + box_pad:.1f}" y="{node.y + box_pad:.1f}" '
+            f'width="{max(1.0, node.w - 2 * box_pad):.1f}" '
+            f'height="{max(1.0, node.h - 2 * box_pad):.1f}" '
             f'viewBox="{box[0]} {box[1]} {box[2]} {box[3]}">{inner}</svg>'
         )
         if node.role in ROLE_CAPTION:
@@ -282,23 +344,20 @@ def _to_svg(
         offer = prices.get(id(node.mol)) if prices else None
         if offer:
             label, payload = offer
-            # 6.4px per character at 11px semibold, plus the chip's own padding.
-            pill = 24.0 + 6.4 * len(label)
             pill_y = node.y + node.h + PILL_GAP
             parts.append(
                 f'<g class="sp-price" data-offers="{escape(payload, quote=True)}">'
                 f'<rect x="{node.x:.1f}" y="{pill_y:.1f}" '
-                f'width="{pill:.1f}" height="{PILL_H}" rx="{PILL_H / 2}"/>'
+                f'width="{node.price_width:.1f}" height="{PILL_H}" rx="{PILL_H / 2}"/>'
                 f'<text x="{node.x + 12:.1f}" y="{pill_y + PILL_H / 2:.1f}">'
                 f"{escape(label)}</text></g>"
             )
 
-    for edge in links:
-        lane, (_, py) = edge["lane"], edge["parent"]
+    for lane, py, number in badges:
         parts.append(
             f'<circle cx="{lane:.1f}" cy="{py:.1f}" r="10.5" fill="#2b3440" '
             f'stroke="#ffffff" stroke-width="2"/>'
-            f'<text x="{lane:.1f}" y="{py:.1f}" class="sp-num">{edge["number"]}</text>'
+            f'<text x="{lane:.1f}" y="{py:.1f}" class="sp-num">{number}</text>'
         )
 
     parts.append("</g></svg>")
@@ -311,6 +370,12 @@ def draw_route(
     align: bool = True,
     layouts: Layouts = None,
     prices: Prices = None,
+    *,
+    layout: RouteLayout = "tree",
+    compact: bool = True,
+    box_pad: float | None = None,
+    row_gap: float | None = None,
+    col_gap: float | None = None,
 ) -> str:
     """Draw one route.
 
@@ -331,13 +396,76 @@ def draw_route(
         listed molecule gets a small pill under its box, carrying the payload
         verbatim for a page that wants to open something on a click. What a price
         is and where it came from is the caller's business, never this module's.
+    :param layout: Use the layered tree or wrap branches in snake rows.
+    :param compact: Pack branches more tightly without changing molecule scale.
+    :param box_pad: Padding inside each molecule box in pixels; overrides the preset.
+    :param row_gap: Vertical gap between subtrees in pixels; overrides the preset.
+        Price captions reserve their additional band independently.
+    :param col_gap: Horizontal connector gap in pixels; overrides the preset.
     :return: The SVG, without ``ROUTE_CSS`` or ``ARROW_DEFS``.
     """
-    root, depicts = _route_tree(steps, unresolved, align, layouts)
-    width, height, col_x, col_w = layout(
-        root, row_gap=ROW_GAP + (PRICE_BAND if prices else 0.0)
+    root, depicts = _route_tree(steps, unresolved, align, layouts, prices)
+    return _draw_prepared(
+        root, depicts, prices, layout, compact, box_pad, row_gap, col_gap
     )
-    links = edges(root, col_x, col_w)
-    for edge in links:
-        edge["number"] = edge["node"].number
-    return _to_svg(root, depicts, links, width, height, prices)
+
+
+def draw_route_variants(
+    steps: Any,
+    unresolved: Any = (),
+    align: bool = True,
+    layouts: Layouts = None,
+    prices: Prices = None,
+) -> dict[tuple[RouteLayout, bool], str]:
+    """Draw all four views using the same oriented molecular artwork."""
+    root, depicts = _route_tree(steps, unresolved, align, layouts, prices)
+    return {
+        (layout, compact): _draw_prepared(root, depicts, prices, layout, compact)
+        for layout in ("tree", "snake")
+        for compact in (True, False)
+    }
+
+
+def _draw_prepared(
+    template: Node,
+    depicts: dict,
+    prices: Prices,
+    layout: RouteLayout,
+    compact: bool,
+    box_pad: float | None = None,
+    row_gap: float | None = None,
+    col_gap: float | None = None,
+) -> str:
+    box_pad = (5.0 if compact else BOX_PAD) if box_pad is None else box_pad
+    if not isfinite(box_pad) or box_pad < 0:
+        raise ValueError("box_pad must be finite and nonnegative")
+    if row_gap is not None and (not isfinite(row_gap) or row_gap < 0):
+        raise ValueError("row_gap must be finite and nonnegative")
+    if col_gap is not None and (not isfinite(col_gap) or col_gap <= 0):
+        raise ValueError("col_gap must be finite and positive")
+
+    root = _geometry_copy(template, box_pad)
+    if layout == "tree":
+        row_gap = (20.0 if compact else ROW_GAP) if row_gap is None else row_gap
+        col_gap = (50.0 if compact else 74.0) if col_gap is None else col_gap
+        width, height, col_x, col_w = tree_layout(
+            root,
+            col_gap=col_gap,
+            row_gap=row_gap + (PRICE_BAND if prices else 0.0),
+            compact=compact,
+        )
+        nodes = [root, *walk(root)]
+        connectors, badges = _tree_connectors(
+            edges(root, col_x, col_w, compact=compact)
+        )
+    elif layout == "snake":
+        from synplan.utils.routesnake import snake_layout
+
+        scene = snake_layout(root, compact=compact, row_gap=row_gap, col_gap=col_gap)
+        nodes, width, height = scene.nodes, scene.width, scene.height
+        connectors, badges = _snake_connectors(scene.links)
+    else:
+        raise ValueError(
+            f"Unknown route layout {layout!r}; expected 'tree' or 'snake'."
+        )
+    return _to_svg(nodes, depicts, connectors, badges, width, height, prices, box_pad)

@@ -27,6 +27,15 @@ Third-party components
 The MIT terms above cover SynPlanner's original code. The following terms
 apply to the identified adapted components, not to SynPlanner as a whole.
 
+Snake route layout
+------------------
+The snake layout geometry is adapted from Route Inspector, revision
+c66ffd1558552b401b5ce0f0511b2d435fb59cb2:
+https://github.com/Laboratoire-de-Chemoinformatique/route-inspector
+
+Copyright (c) 2026 Almaz Gilmullin. The MIT permission notice and warranty
+disclaimer at the beginning of this file apply to the adapted code.
+
 Chemformer-derived tokenizer, beam search, runtime, and incremental decoder
 -----------------------------------------------------------------------
 Chemformer architecture and vocabulary: MolecularAI/Chemformer, Apache-2.0.
