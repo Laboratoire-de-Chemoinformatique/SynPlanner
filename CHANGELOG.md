@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.1]
+
+### Added
+
+- `synplan planning --priority_rules FILE` (also `--priority-rules`) loads curated
+  rules in row order from a TSV or CSV with a `rule_smarts` column. Use
+  `--priority-source NAME` to identify the set in route provenance and search
+  statistics. Supplying a table enables priority search when the YAML omits
+  `tree.use_priority`.
+- CLI priority rules remove matched atoms omitted from the replacement. This
+  allows a ring-closing rule to retain one carbonyl oxygen and remove the other.
+
+### Changed
+
+- CLI planning disables automorphism filtering for both curated and policy
+  rules, allowing different orientations on the same target atoms. Expansion
+  and rollout share the same compiled policy rules.
+
 ## [1.8.0]
 
 ### Added
