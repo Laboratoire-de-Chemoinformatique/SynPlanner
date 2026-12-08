@@ -26,7 +26,7 @@ from chython.reactor.reactor import Reactor
 
 from synplan.chem.reaction import apply_reaction_rule
 from synplan.chem.reaction_rules.extraction import extract_rules_from_reactions
-from synplan.utils.loading import load_reaction_rules
+from synplan.utils.loading import load_planning_reaction_rules, load_reaction_rules
 
 _SHIPPED_COMPONENT_LOCAL_CX_RULES = (
     "[c:1]-[C:2](-[O:3])=[O:8]>>[c:1]-[C:2]-[O:3]."
@@ -160,6 +160,20 @@ def test_load_reaction_rules_legacy_pickle_unpacks_priority_tuples(tmp_path: Pat
             "Downstream MCTS code will fail with 'tuple object is not "
             "callable' when it tries to apply the rule."
         )
+
+
+def test_cli_policy_pickle_keeps_cached_programmatic_rules(tmp_path):
+    path = tmp_path / "policy.pickle"
+    compiled = Reactor.from_smarts("[C:1]-[Cl:2]>>[C:1]", delete_atoms=True)
+    with path.open("wb") as stream:
+        pickle.dump([(compiled, 1)], stream)
+
+    (programmatic,) = load_reaction_rules(path)
+    (planning,) = load_planning_reaction_rules(path)
+
+    assert programmatic._automorphism_filter is True
+    assert planning._automorphism_filter is False
+    assert planning._to_delete == programmatic._to_delete == {2}
 
 
 @pytest.mark.parametrize(

@@ -596,6 +596,7 @@ def test_cli_resolves_top_level_reference(tmp_path, monkeypatch, reference):
     )
     calls = []
     monkeypatch.setattr(cli, "run_search", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(cli, "load_planning_reaction_rules", lambda *_: ())
     monkeypatch.chdir(tmp_path)
     cli.planning_cli.callback(
         config_path=str(config_path),

@@ -6,7 +6,7 @@ import gzip
 import json
 import logging
 import os.path
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from chython import smiles
@@ -178,6 +178,7 @@ def run_search(
     export_routes: bool = False,
     routes_filename: str = "results.json.gz",
     forward_val_config=None,
+    reaction_rules: Sequence[CanonicalRetroReactor] | None = None,
 ) -> None:
     """Performs a tree search on a set of target molecules using specified configuration
     and reaction rules, logging the results and statistics.
@@ -189,6 +190,8 @@ def run_search(
     :param policy_config: The config object containing the configuration for the policy.
     :param evaluation_config: The evaluation configuration object (e.g., RolloutEvaluationConfig).
     :param reaction_rules_path: The path to the file containing reaction rules.
+    :param reaction_rules: Optionally reuse policy rules already loaded for rollout.
+        When omitted, the search loads the rules from ``reaction_rules_path``.
     :param building_blocks_path: The path to the file containing building blocks.
     :param results_root: The name of the folder where the results of the tree search
         will be saved.
@@ -283,7 +286,8 @@ def run_search(
         policy_function = load_combined_policy_function(combined_config=policy_config)
     else:
         policy_function = load_policy_function(policy_config=policy_config)
-    reaction_rules = load_reaction_rules(reaction_rules_path)
+    if reaction_rules is None:
+        reaction_rules = load_reaction_rules(reaction_rules_path)
     building_blocks = load_building_blocks(building_blocks_path, standardize=False)
     is_json_catalogue = isinstance(building_blocks, Mapping)
 

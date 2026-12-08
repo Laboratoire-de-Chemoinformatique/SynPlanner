@@ -99,7 +99,7 @@ the ``nmcs_*`` / ``lnmcs_ratio`` keys go under ``tree:``, and the optional
     tree:nmcs_level                          Nesting level for NMCS and LazyNMCS algorithms. Higher levels provide more thorough search but are more computationally expensive. Defaults to 2
     tree:nmcs_playout_mode                   Playout mode for NMCS base-level rollouts. Options are "greedy" (best value), "random", or "policy" (best policy probability). Defaults to "greedy"
     tree:lnmcs_ratio                         Pruning percentile for LazyNMCS algorithm. Only candidates scoring above this percentile threshold are explored. Value in range [0.0, 1.0]. Defaults to 0.2
-    tree:use_priority                        Try curated priority rules passed via ``Tree(priority_rules=...)`` ahead of the policy on every expansion. Requires a non-empty ``priority_rules`` mapping. Defaults to False
+    tree:use_priority                        Try curated rules ahead of the policy on every expansion. In Python, supply ``Tree(priority_rules=...)`` and enable this setting. On the CLI, ``--priority_rules FILE`` enables it when omitted.
     tree:priority_rule_multiapplication      Apply each priority rule to its product set until no new tuple is produced (BFS to fixpoint), instead of stopping at the first match. Affects priority rules only, not the policy. Defaults to False
     tree:evaluation_agg                      The way the evaluation scores are aggregated. Options are "max" (using the maximum score) and "average" (using the average score)
     tree:c_ucb                               The exploration-exploitation balance coefficient of the Upper Confidence Bound. Defaults to 0.1

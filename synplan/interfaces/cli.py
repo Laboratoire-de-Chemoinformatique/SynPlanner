@@ -15,6 +15,7 @@ from synplan.chem.reaction.curation.standardizing import (
     standardize_reactions_from_file,
 )
 from synplan.chem.reaction.routes.cli import run_cluster_cli
+from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
 from synplan.chem.reaction.rules.config import RuleExtractionConfig
 from synplan.chem.reaction.rules.extraction import extract_rules_from_reactions
 from synplan.chem.synthon.config import SynthonConfig
@@ -46,8 +47,8 @@ from synplan.utils.loading import (
     download_all_data,
     download_preset,
     load_building_blocks,
+    load_planning_reaction_rules,
     load_policy_function,
-    load_reaction_rules,
 )
 
 try:
@@ -785,6 +786,16 @@ def value_network_tuning_cli(
     help="Path to the file with extracted reaction rules.",
 )
 @click.option(
+    "--priority_rules",
+    "--priority-rules",
+    type=click.Path(exists=True, dir_okay=False, readable=True),
+    help="CSV or TSV file with curated rules to try before policy expansion.",
+)
+@click.option(
+    "--priority-source",
+    help="Name for curated rules in route provenance and statistics (default: priority).",
+)
+@click.option(
     "--building_blocks",
     required=True,
     type=click.Path(exists=True),
@@ -838,6 +849,8 @@ def planning_cli(
     results_dir: str,
     reconcile_mapping: bool,
     export_routes: bool,
+    priority_rules: str | None = None,
+    priority_source: str | None = None,
 ):
     """Retrosynthetic planning."""
 
@@ -847,6 +860,36 @@ def planning_cli(
     # node_evaluation keys are read separately below; merging them here would
     # reach TreeConfig (extra="forbid") and reject every config that has them.
     search_config = dict(config["tree"])
+    if priority_rules is not None:
+        search_config.setdefault("use_priority", True)
+    use_priority = TreeConfig.from_dict(search_config).use_priority
+    if use_priority and priority_rules is None:
+        raise click.UsageError(
+            "tree.use_priority is true and requires --priority_rules."
+        )
+    if priority_rules is not None and not use_priority:
+        raise click.UsageError(
+            "--priority_rules conflicts with tree.use_priority: false."
+        )
+
+    priority_sets = None
+    if priority_rules is not None:
+        priority_source = (
+            "priority" if priority_source is None else priority_source.strip()
+        )
+        if not priority_source or priority_source == POLICY_SOURCE_NAME:
+            raise click.BadParameter(
+                f"Use a nonempty name other than {POLICY_SOURCE_NAME!r}.",
+                param_hint="--priority-source",
+            )
+        try:
+            curated_rules = load_planning_reaction_rules(priority_rules, priority=True)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="--priority_rules") from exc
+        priority_sets = {priority_source: list(curated_rules)}
+    elif priority_source is not None:
+        raise click.UsageError("--priority-source requires --priority_rules.")
+
     forward_val_config = config.get("forward_val_config")
     if forward_val_config is not None:
         forward_val_config = Path(config_path).resolve().parent / forward_val_config
@@ -857,6 +900,8 @@ def planning_cli(
         policy_config = PolicyNetworkConfig.from_dict(
             {**config["node_expansion"], **{"weights_path": policy_network}}
         )
+
+    policy_rules = load_planning_reaction_rules(reaction_rules)
 
     # Create evaluation config based on evaluation_type
     node_evaluation = config.get("node_evaluation", {})
@@ -873,11 +918,10 @@ def planning_cli(
     elif evaluation_type == "rollout":
         # Rollout evaluation - need to load resources
         policy_function = load_policy_function(weights_path=policy_network)
-        reaction_rules_list = load_reaction_rules(reaction_rules)
         building_blocks_set = load_building_blocks(building_blocks, standardize=False)
         evaluation_config = RolloutEvaluationConfig(
             policy_network=policy_function,
-            reaction_rules=reaction_rules_list,
+            reaction_rules=policy_rules,
             building_blocks=building_blocks_set,
             min_mol_size=search_config.get("min_mol_size", 6),
             max_depth=search_config.get("max_depth", 6),
@@ -910,6 +954,8 @@ def planning_cli(
         reaction_rules_path=reaction_rules,
         building_blocks_path=building_blocks,
         results_root=results_dir,
+        reaction_rules=policy_rules,
+        priority_rules=priority_sets,
         reconcile_atom_mapping=reconcile_mapping,
         export_routes=export_routes,
         forward_val_config=forward_val_config,

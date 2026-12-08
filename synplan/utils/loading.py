@@ -1,12 +1,14 @@
 """Module containing functions for loading reaction rules, building blocks and
 retrosynthetic models."""
 
+import csv
 import functools
 import logging
 import pickle
 import shutil
 import warnings
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Union
 
@@ -219,19 +221,19 @@ def download_all_data(save_to="."):
 
 @functools.cache
 def load_reaction_rules(
-    file: str,
+    file: str | Path,
     reactor_config: ReactorConfig | None = None,
     *,
     check_atom_mapping: "AtomMappingCheck" = "reject_unmapped",
     decollapse_symmetric_matches: bool = True,
 ) -> tuple[CanonicalRetroReactor, ...]:
-    """Loads the reaction rules from a TSV or pickle file and converts them into a
+    """Loads the reaction rules from a table or pickle file and converts them into a
     tuple of Reactor objects.
 
     Supported formats
 
-    - ``.tsv`` -- tab-separated text with ``rule_smarts``, ``popularity``,
-      ``reaction_indices`` columns (preferred).
+    - ``.tsv`` or ``.csv`` -- tab- or comma-separated tables with a
+      ``rule_smarts`` column. Other columns are ignored.
     - ``.pickle`` -- legacy pickle format (deprecated).
 
     The result is a tuple so it can be safely shared across parallel tree
@@ -246,7 +248,7 @@ def load_reaction_rules(
     :param check_atom_mapping: atom-mapping inspection mode applied to each
         SMARTS row before constructing a reactor. ``"reject_unmapped"`` (the
         default) rejects fully unmapped rules and allows partials (legitimate
-        leaving/incoming groups). Only honoured for the TSV path; pickled
+        leaving/incoming groups). Only honoured for tabular files; pickled
         rules are pre-compiled Reactor objects that can't be string-checked.
     :param decollapse_symmetric_matches: Loader-level policy, separate from the
         baseline ``ReactorConfig.automorphism_filter`` setting. When True (the
@@ -254,7 +256,7 @@ def load_reaction_rules(
         changes the right-hand-side product patch and disable Chython's filter
         only for those reactors. When False, use the configured baseline
         unchanged; with ``automorphism_filter=True``, this can omit chemically
-        distinct precursor orientations. Only honoured for TSV rules; pickled
+        distinct precursor orientations. Only honoured for tabular rules; pickled
         reactors are returned unchanged.
     :return: A tuple of reaction rules as Reactor objects.
     """
@@ -262,8 +264,8 @@ def load_reaction_rules(
 
     reactor_kwargs = reactor_config.to_reactor_kwargs() if reactor_config else {}
 
-    if ext == ".tsv":
-        return _load_rules_tsv(
+    if ext in {".tsv", ".csv"}:
+        return _load_rules_table(
             file,
             reactor_kwargs,
             check_atom_mapping=check_atom_mapping,
@@ -274,14 +276,83 @@ def load_reaction_rules(
     return _load_rules_pickle(file)
 
 
-def _load_rules_tsv(
-    file: str,
+def load_planning_reaction_rules(
+    file: str | Path, *, priority: bool = False
+) -> tuple[Reactor, ...]:
+    """Load CLI planning rules with all automorphic matches enabled.
+
+    Priority rules come from a named column in a CSV or TSV and delete atoms
+    absent from their products. Legacy policy pickles retain their compiled
+    options apart from the match filter.
+    """
+    if Path(file).suffix.lower() in {".tsv", ".csv"}:
+        config = ReactorConfig(automorphism_filter=False, delete_atoms=priority)
+        rules = _load_rules_table(
+            file,
+            config.to_reactor_kwargs(),
+            decollapse_symmetric_matches=False,
+            require_rule_smarts_column=priority,
+        )
+        if priority and not rules:
+            raise ValueError(f"Priority rules file {str(file)!r} contains no rules")
+        return rules
+    if priority:
+        raise ValueError("Priority rules must be supplied as a .csv or .tsv file")
+
+    # Deserialize into this CLI invocation so the public loader's cached
+    # reactors retain the flags stored by the original pickle.
+    rules = _load_rules_pickle(file)
+    for reactor in rules:
+        reactor._automorphism_filter = False
+    return rules
+
+
+def _rule_smarts_rows(
+    file: str | Path, *, require_rule_smarts_column: bool
+) -> Iterator[tuple[int, str]]:
+    """Yield ordered SMARTS with row numbers for actionable errors."""
+    is_csv = Path(file).suffix.lower() == ".csv"
+    with open(file, encoding="utf-8-sig", newline="") as stream:
+        # Published TSVs contain reaction_indices exceeding csv.field_size_limit().
+        # They use plain unquoted fields and do not need a process-wide limit change.
+        rows = (
+            csv.reader(stream, strict=True)
+            if is_csv
+            else (line.rstrip("\r\n").split("\t") for line in stream)
+        )
+        try:
+            header = next(rows, None)
+            if header is None:
+                return
+            if "rule_smarts" in header:
+                column = header.index("rule_smarts")
+            elif is_csv or require_rule_smarts_column:
+                raise ValueError(f"Missing rule_smarts column in {str(file)!r}")
+            else:
+                column = 0  # Older policy TSVs stored SMARTS in the first column.
+            for row_num, row in enumerate(rows, start=2):
+                if not row or row == [""]:
+                    continue
+                if column >= len(row) or not row[column].strip():
+                    raise ValueError(
+                        f"Missing rule_smarts at row {row_num} of {str(file)!r}"
+                    )
+                yield row_num, row[column]
+        except csv.Error as err:
+            raise ValueError(
+                f"Invalid CSV at line {rows.line_num} of {str(file)!r}: {err}"
+            ) from err
+
+
+def _load_rules_table(
+    file: str | Path,
     reactor_kwargs: dict | None = None,
     *,
     check_atom_mapping: "AtomMappingCheck" = "reject_unmapped",
     decollapse_symmetric_matches: bool = True,
+    require_rule_smarts_column: bool = False,
 ) -> tuple[CanonicalRetroReactor, ...]:
-    """Load reaction rules from a TSV file."""
+    """Load reaction rules from a tabular file."""
     if reactor_kwargs is None:
         reactor_kwargs = {}
     from synplan.chem.reaction.rules.vocabulary import RuleLibrary, manifest_digest
@@ -289,14 +360,10 @@ def _load_rules_tsv(
     vocabulary_digest = manifest_digest(file)
     reactor_kwargs.setdefault("delete_atoms", False)
     reactors: list[CanonicalRetroReactor] = []
-    with open(file, encoding="utf-8") as f:
-        f.readline()  # skip header
-        for row_num, line in enumerate(f, start=2):
-            line = line.rstrip("\n")
-            if not line:
-                continue
-            parts = line.split("\t")
-            smarts_str = parts[0]
+    for row_num, smarts_str in _rule_smarts_rows(
+        file, require_rule_smarts_column=require_rule_smarts_column
+    ):
+        try:
             if check_atom_mapping != "off":
                 status = reaction_string_mapping_status(smarts_str)
                 if status == "unmapped" or (
@@ -304,32 +371,29 @@ def _load_rules_tsv(
                     and check_atom_mapping == "reject_partial"
                 ):
                     raise ValueError(
-                        f"Rule at row {row_num} of {file!r} is {status}:\n"
-                        f"  SMARTS: {smarts_str}\n"
-                        "  set check_atom_mapping='off' to load it anyway."
+                        f"Rule is {status}; set check_atom_mapping='off' to load it anyway."
                     )
-            try:
-                reaction_rule = _parse_reaction_rule(smarts_str)
-                rule_kwargs = dict(reactor_kwargs)
-                if decollapse_symmetric_matches and needs_decollapsed_matches(
-                    reaction_rule
-                ):
-                    # Chython collapses equivalent target-atom matches. Disable
-                    # it when LHS symmetry changes the RHS rule patch.
-                    rule_kwargs["automorphism_filter"] = False
-                reactors.append(
-                    CanonicalRetroReactor(
-                        patterns=tuple(reaction_rule.reactants),
-                        products=tuple(reaction_rule.products),
-                        **rule_kwargs,
-                    )
+            reaction_rule = _parse_reaction_rule(smarts_str)
+            rule_kwargs = dict(reactor_kwargs)
+            if decollapse_symmetric_matches and needs_decollapsed_matches(
+                reaction_rule
+            ):
+                # Chython collapses equivalent target-atom matches. Disable
+                # it when LHS symmetry changes the RHS rule patch.
+                rule_kwargs["automorphism_filter"] = False
+            reactors.append(
+                CanonicalRetroReactor(
+                    patterns=tuple(reaction_rule.reactants),
+                    products=tuple(reaction_rule.products),
+                    **rule_kwargs,
                 )
-            except Exception as err:
-                raise ValueError(
-                    f"Failed to load reaction rule at row {row_num} of "
-                    f"{file!r}:\n  SMARTS: {smarts_str}\n"
-                    f"  error: {type(err).__name__}: {err}"
-                ) from err
+            )
+        except Exception as err:
+            raise ValueError(
+                f"Failed to load reaction rule at row {row_num} of "
+                f"{file!r}:\n  SMARTS: {smarts_str}\n"
+                f"  error: {type(err).__name__}: {err}"
+            ) from err
     return RuleLibrary(reactors, vocabulary_digest)
 
 
@@ -424,7 +488,7 @@ def _component_atom_maps(component: str) -> tuple[int | None, ...]:
     )
 
 
-def _load_rules_pickle(file: str) -> tuple[CanonicalRetroReactor, ...]:
+def _load_rules_pickle(file: str | Path) -> tuple[CanonicalRetroReactor, ...]:
     """Load reaction rules from a legacy pickle file."""
     with open(file, "rb") as f:
         reaction_rules = pickle.load(f)
