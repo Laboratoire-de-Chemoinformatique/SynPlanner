@@ -375,7 +375,7 @@ CLUSTER_PAGE_HEAD = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title><style>
 body {{ margin:0; color:#212529; font:16px/1.5 system-ui,sans-serif; }}
-.container {{ max-width:1200px; margin:1.5rem auto; padding:0 1rem; }}
+.container {{ max-width:1200px; margin:1.5rem auto; padding:0 1rem; overflow-wrap:anywhere; }}
 .table {{ width:100%; border-collapse:collapse; }}
 .table th,.table td {{ border:1px solid #ddd; padding:8px; text-align:left; vertical-align:top; }}
 .table caption {{ caption-side:top; text-align:left; font-size:1.25em; margin:1em 0; }}
