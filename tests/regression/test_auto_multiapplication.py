@@ -2,11 +2,15 @@
 
 import pytest
 from chython import smiles
+from pydantic import ValidationError
 
 from synplan.chem.mapping import BoundedQuery, MappingBudgetExceeded
 from synplan.chem.reaction import CanonicalRetroReactor, apply_reaction_rule
 from synplan.chem.reaction.multiapplication import apply_auto_rule
 from synplan.chem.utils import mol_from_smiles
+from synplan.mcts.config import TreeConfig
+from synplan.mcts.evaluation import RandomEvaluationStrategy
+from synplan.mcts.tree import Tree
 
 A = "[C:1](-[O:2]-[Si:6](-[C:5])(-[C:7])-[C:8])(=[C:3])-[C:4]>>[C:5]-[Si:6](-[C:7])(-[C:8])-[Cl:9].[C:1](=[O:2])(-[C:3])-[C:4]"
 B = "[C:1](=[O:2])(-[C:3]-[C:12]-[C:10](=[O:9])-[C:11])-[C:4]>>[C:5]-[Si:6](-[C:7])(-[C:8])-[O:9]-[C:10](-[C:11])=[C:12].[C:13]-[Si:14](-[C:15])(-[C:16])-[O:2]-[C:1](-[C:4])=[C:3]"
@@ -42,6 +46,61 @@ def auto(molecule, smarts=C, limit=5, budget=100_000, diagnostics=None):
 
 def outcome_keys(outcomes):
     return {tuple(sorted(map(str, products))) for products, _ in outcomes}
+
+
+def tree_for(
+    target, mode, *, priority=True, direction="retro", rules=(C,), stock_size=3
+):
+    class Policy:
+        def predict_reaction_rules(self, precursor, reaction_rules):
+            if not priority:
+                yield 1.0, reaction_rules[0], 0
+
+    return Tree(
+        target,
+        TreeConfig(
+            priority_rule_multiapplication=mode,
+            use_priority=priority,
+            min_mol_size=0,
+            silent=True,
+            direction=direction,
+        ),
+        [reactor(C)],
+        {str(linear(stock_size, opened=True))},
+        Policy(),
+        RandomEvaluationStrategy(),
+        priority_rules={"custom": [reactor(rule) for rule in rules]}
+        if priority
+        else None,
+    )
+
+
+def test_config_roundtrip(tmp_path):
+    assert TreeConfig().priority_rule_multiapplication is False
+    for mode in (False, True, "auto"):
+        config = TreeConfig(priority_rule_multiapplication=mode)
+        path = tmp_path / "tree.yaml"
+        config.to_yaml(path)
+        assert TreeConfig.from_yaml(path).priority_rule_multiapplication == mode
+    with pytest.raises(ValidationError):
+        TreeConfig(priority_rule_multiapplication="sometimes")
+
+
+@pytest.mark.parametrize(("mode", "count"), [(False, 2), (True, 5), ("auto", 3)])
+def test_priority_modes_and_policy_isolation(mode, count):
+    for priority in (True, False):
+        tree = tree_for(linear(), mode, priority=priority)
+        tree._expand_node(1)
+        assert len(tree.children[1]) == (count if priority else 2)
+        assert sum(bool(tree.nodes[i].rma) for i in tree.children[1]) == int(
+            priority and mode == "auto"
+        )
+
+
+def test_forward_direction_never_enables_auto():
+    tree = tree_for(linear(), "auto", direction="forward")
+    tree._expand_node(1)
+    assert len(tree.children[1]) == 2
 
 
 @pytest.mark.parametrize(("rings", "count"), [(1, 1), (2, 2), (3, 3), (4, 3), (5, 4)])

@@ -20,6 +20,7 @@ from synplan.chem.building_blocks import (
 )
 from synplan.chem.precursor import Precursor
 from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
+from synplan.chem.reaction.multiapplication import apply_auto_rule, remap_rma
 from synplan.chem.reaction.routes.route import Route
 from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
 from synplan.chem.stereo import (
@@ -532,23 +533,34 @@ class Tree:
                 break
             self._increment_rule_stats(candidate.rule_source, tried=1)
             rule_produced = False
-            # Multi-application fires for any priority source (every source
-            # other than "policy"); the configured boolean is a global switch.
-            enable_multirule = bool(
-                candidate.rule_source != POLICY_SOURCE_NAME
-                and self.config.priority_rule_multiapplication
-            )
             diagnostics = []
-            for products in apply_reaction_rule(
-                curr_node.curr_precursor.molecule,
-                candidate.rule,
-                top_reactions_num=self.config.max_reaction_outcomes,
-                multirule=enable_multirule,
-                rm_dup=enable_multirule,
-                max_mapping_work=self.config.max_mapping_work,
-                diagnostics=diagnostics,
-            ):
-                if self._add_child_if_new(context, products, candidate):
+            molecule = curr_node.curr_precursor.molecule
+            mode = (
+                self.config.priority_rule_multiapplication
+                if candidate.rule_source != POLICY_SOURCE_NAME
+                else False
+            )
+            if mode == "auto" and self.config.direction == "retro":
+                outcomes = apply_auto_rule(
+                    molecule,
+                    candidate.rule,
+                    limit=self.config.max_reaction_outcomes,
+                    max_mapping_work=self.config.max_mapping_work,
+                    diagnostics=diagnostics,
+                )
+            else:
+                products_iter = apply_reaction_rule(
+                    molecule,
+                    candidate.rule,
+                    top_reactions_num=self.config.max_reaction_outcomes,
+                    multirule=mode is True,
+                    rm_dup=mode is True,
+                    max_mapping_work=self.config.max_mapping_work,
+                    diagnostics=diagnostics,
+                )
+                outcomes = ((products, None) for products in products_iter)
+            for products, rma in outcomes:
+                if self._add_child_if_new(context, products, candidate, rma=rma):
                     rule_produced = True
                     expanded = True
             for diagnostic in diagnostics:
@@ -637,6 +649,8 @@ class Tree:
         context: _ExpansionContext,
         products,
         candidate: _RuleCandidate,
+        *,
+        rma: dict | None = None,
     ) -> bool:
         """Add a child node if the generated products form a new valid state."""
 
@@ -650,6 +664,19 @@ class Tree:
         rule_source = candidate.rule_source
 
         products = [m.copy() for m in products]
+        if rma is not None:
+            # A local patch allocates above the current fragment's largest ID.
+            # Its siblings can already own those numbers, even for the same element.
+            last_id = max(
+                max(p.molecule)
+                for ancestor in self.route_node_ids(node_id)
+                for p in self.nodes[ancestor].new_precursors
+            )
+            added = set(products[0]).difference(curr_node.curr_precursor.molecule)
+            if added and min(added) <= last_id:
+                mapping = {n: last_id + i for i, n in enumerate(sorted(added), 1)}
+                products[0].remap(mapping)
+                rma = remap_rma(rma, mapping)
         if self.config.stereo_mode == "off":
             for molecule in products:
                 molecule.clean_stereo()
@@ -839,6 +866,7 @@ class Tree:
             stereo_evidence=tuple(evidence),
             stereo_history=history,
             forward_prediction=forward_prediction,
+            rma=rma,
         )
 
         for np in new_precursor:
@@ -1218,6 +1246,7 @@ class Tree:
                 [x.molecule for x in after.new_precursors],
                 [before.curr_precursor.molecule],
                 meta={
+                    **({"rma": after.rma} if getattr(after, "rma", None) else {}),
                     "stereo_events": list(after.stereo_events),
                     "stereo_obligations": list(after.stereo_obligations.local)
                     if after.stereo_obligations is not before.stereo_obligations
