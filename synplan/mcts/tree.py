@@ -100,6 +100,7 @@ class TreeStats:
     first_solution_time: float | None = None
     routes_found_at: list[tuple[int, float]] = field(default_factory=list)
     iterations_without_expansion: int = 0
+    mapping_budget_exhaustions: int = 0
     stereo_incompatible_outcomes: int = 0
     stereo_unresolved_outcomes: int = 0
     stereo_incomplete_assessments: int = 0
@@ -295,6 +296,7 @@ class Tree:
         self.children: dict[int, set[int]] = {1: set()}
         self.winning_nodes: list[int] = []
         self.proposal_nodes: list[int] = []
+        self.mapping_diagnostics: list[dict] = []
         self.stereo_diagnostics: list[dict] = []
         self.visited_nodes: set[int] = set()
         self.expanded_nodes: set[int] = set()
@@ -505,6 +507,14 @@ class Tree:
 
         return target_node
 
+    def _record_diagnostic(self, diagnostic: dict) -> None:
+        if diagnostic.get("reason") == "mapping_budget_exceeded":
+            self.mapping_diagnostics.append(diagnostic)
+            self.stats.mapping_budget_exhaustions += 1
+        else:
+            self.stereo_diagnostics.append(diagnostic)
+            self.stats.stereo_incomplete_assessments += 1
+
     def _expand_node(self, node_id: int) -> None:
         """Expands the node by generating new precursors using the policy function.
 
@@ -566,7 +576,7 @@ class Tree:
                     rule_produced = True
                     expanded = True
             for diagnostic in diagnostics:
-                self.stereo_diagnostics.append(
+                self._record_diagnostic(
                     {
                         "node": node_id,
                         "rule_key": self._make_rule_key(
@@ -575,7 +585,6 @@ class Tree:
                         **diagnostic,
                     }
                 )
-                self.stats.stereo_incomplete_assessments += 1
 
             if rule_produced:
                 self._increment_rule_stats(candidate.rule_source, succeeded=1)
@@ -584,8 +593,7 @@ class Tree:
         for diagnostic in curr_node.curr_precursor.molecule.meta.pop(
             "query_assessment_diagnostics", ()
         ):
-            self.stereo_diagnostics.append({"node": node_id, **diagnostic})
-            self.stats.stereo_incomplete_assessments += 1
+            self._record_diagnostic({"node": node_id, **diagnostic})
         self.stats.expansion_calls += 1
         if expanded:
             self.stats.expansion_successes += 1
@@ -819,7 +827,7 @@ class Tree:
         # Pruning must retain path obligations and stereo operation provenance.
         for precursor in new_precursor:
             for diagnostic in precursor.stock_diagnostics:
-                self.stereo_diagnostics.append(
+                self._record_diagnostic(
                     {
                         "node": node_id,
                         "rule_key": rule_key,
@@ -827,7 +835,6 @@ class Tree:
                         **diagnostic,
                     }
                 )
-                self.stats.stereo_incomplete_assessments += 1
         # State comparison is linear in explicitly stored records, never in all
         # possible stereoisomer assignments.
         history = curr_node.stereo_history
@@ -1551,6 +1558,7 @@ class Tree:
             "stop_reason": self.stop_reason,
             "forward_statistics": dict(self.forward_stats),
             "solved": len(self.winning_nodes) > 0,
+            "mapping_budget_exhaustions": self.stats.mapping_budget_exhaustions,
             "stereo_proposals": len(self.proposal_nodes),
             "stereo_incompatible_outcomes": self.stats.stereo_incompatible_outcomes,
             "stereo_unresolved_outcomes": self.stats.stereo_unresolved_outcomes,

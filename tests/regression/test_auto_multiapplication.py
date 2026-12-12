@@ -262,6 +262,13 @@ def test_incomplete_validation_suppresses_grouped_result(monkeypatch):
         {"reason": "mapping_budget_exceeded", "detail": "validation"}
     ]
 
+    tree = tree_for(linear(), "auto")
+    tree._expand_node(1)
+    assert tree.stats.mapping_budget_exhaustions == 1
+    assert tree.mapping_diagnostics[0]["reason"] == "mapping_budget_exceeded"
+    assert not tree.stereo_diagnostics
+    assert tree.stats.stereo_incomplete_assessments == 0
+
 
 def test_budget_interruption_keeps_discovered_singles(monkeypatch):
     diagnostics = []
