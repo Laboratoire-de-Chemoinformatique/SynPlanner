@@ -1,6 +1,7 @@
 import json
 import logging
 from collections import defaultdict, deque
+from copy import deepcopy
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -377,19 +378,11 @@ def _make_json_v1(
             target = steps[final_step].products[0]
             atom_nums = set(target)
 
-            # Grouped openings carry mapped site histories. Two identical
-            # intermediates in separate branches may have different histories.
             track_sites = any("rma" in reaction.meta for reaction in steps.values())
-
-            def producer_key(mol, _mapped=track_sites):
-                key = molecule_key(mol)
-                return (key, frozenset(mol)) if _mapped else key
-
             prod_map = {}
             for sid, rxn in steps.items():
                 for prod in rxn.products:
-                    s = producer_key(prod)
-                    prod_map.setdefault(s, []).append(sid)
+                    prod_map.setdefault(molecule_key(prod), set()).add(sid)
         except Exception as e:
             logger.warning("Error processing route %s: %s", route_id, e)
             continue
@@ -400,7 +393,7 @@ def _make_json_v1(
             _steps=steps,
             _prod_map=prod_map,
             _atom_nums=atom_nums,
-            _key=producer_key,
+            _track_sites=track_sites,
         ):
             """The step that makes ``molecule``, matched on spelling.
 
@@ -413,11 +406,40 @@ def _make_json_v1(
             """
             prior = [
                 producer
-                for producer in _prod_map.get(_key(molecule), ())
+                for producer in _prod_map.get(molecule_key(molecule), ())
                 if consumer is None or producer < consumer
             ]
             if not prior:
                 return None
+            if _track_sites and consumer is not None and len(prior) > 1:
+                # Atom IDs may be local to a step. Only use them to distinguish
+                # identical producers whose mapped site histories could differ.
+                candidates = [
+                    (sid, _steps[sid], p)
+                    for sid in prior
+                    for p in _steps[sid].products
+                    if p == molecule
+                ]
+                atoms = set(molecule)
+                matches = [c for c in candidates if set(c[2]) == atoms]
+                if not matches:
+                    # A locally numbered producer may be the only one left
+                    # after reserving exact matches for the other reactants.
+                    reserved = {
+                        frozenset(m)
+                        for m in _steps[consumer].reactants
+                        if m == molecule
+                    }
+                    matches = [c for c in candidates if frozenset(c[2]) not in reserved]
+                if len(matches) == 1:
+                    return matches[0]
+                logger.warning(
+                    "Ambiguous producers %s for %s at step %s",
+                    prior,
+                    molecule,
+                    consumer,
+                )
+                return None, None, None
             step_id = max(prior)
             reaction = _steps[step_id]
             product = next((p for p in reaction.products if p == molecule), None)
@@ -434,14 +456,14 @@ def _make_json_v1(
             reaction = _steps[step_id]
             extra = {}
             metadata = dict(reaction.meta)
-            if metadata:
-                extra["meta"] = metadata
             if _meta and step_id in _meta:
                 fields = dict(_meta[step_id])
                 metadata.update(fields.pop("meta", {}))
                 extra.update(fields)
-                if metadata:
-                    extra["meta"] = metadata
+            if "rma" in metadata:
+                metadata["rma"] = deepcopy(metadata["rma"])
+            if metadata:
+                extra["meta"] = metadata
             return mapped_smiles(reaction), extra
 
         # Build route tree and store
@@ -449,7 +471,6 @@ def _make_json_v1(
         if tree_node is not None and tree is not None:
             assessed_route = getattr(tree, "assessed_routes", {}).get(route_id)
             if assessed_route is not None and assessed_route.assessment is not None:
-                from copy import deepcopy
                 from dataclasses import asdict
 
                 from synplan.chem.reaction.routes.route import Route

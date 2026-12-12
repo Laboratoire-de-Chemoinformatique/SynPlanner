@@ -12,8 +12,10 @@ safety net for any genuinely unrecoverable tree.
 
 from __future__ import annotations
 
+import pytest
 from chython import smiles as read_smiles
 
+from synplan.chem.reaction.routes.contracts import RouteExportError
 from synplan.chem.reaction.routes.io import make_json, route_tree_has_null_node
 
 
@@ -84,6 +86,39 @@ def test_make_json_recovers_disjoint_numbering_route():
     # Valid route unaffected.
     assert out[5]["type"] == "mol"
     assert out[5]["smiles"] == "CCCN"
+
+
+def test_grouped_history_keeps_unique_producer_with_local_maps():
+    steps = _disjoint_numbering_route_steps()
+    history = {"applications": 2, "sites": [{"broken": [[1, 2, 1]]}, {}]}
+    steps[1].meta["rma"] = history
+
+    reaction = make_json({9: steps})[9]["children"][0]
+    assert reaction["children"][0]["children"][0]["type"] == "reaction"
+    reaction["meta"]["rma"]["sites"][0]["broken"].clear()
+    assert history["sites"][0]["broken"] == [[1, 2, 1]]
+
+
+def test_grouped_history_keeps_local_producer_when_sibling_maps_match():
+    steps = {
+        0: read_smiles("[Br:60]>>[C:50][C:51]"),
+        1: read_smiles("[Cl:70]>>[C:71][C:72]"),
+        2: read_smiles("[C:1][C:2].[C:71][C:72]>>[O:1]=[O:2]"),
+    }
+    steps[2].meta["rma"] = {"applications": 2, "sites": [{}, {}]}
+    children = make_json({9: steps}, strict=True)[9]["children"][0]["children"]
+    leaves = [node["children"][0]["children"][0]["smiles"] for node in children]
+    assert sorted(leaves) == ["Br", "Cl"]
+
+
+def test_grouped_history_reports_ambiguous_producers(caplog):
+    steps = _disjoint_numbering_route_steps()
+    steps[2] = steps.pop(1)
+    steps[1] = read_smiles("[Cl:70]>>[C:71][C:72]")
+    steps[2].meta["rma"] = {"applications": 2, "sites": [{}, {}]}
+    with pytest.raises(RouteExportError):
+        make_json({9: steps}, strict=True)
+    assert "Ambiguous producers" in caplog.text
 
 
 def test_make_json_keep_ids_false_recovers_disjoint_numbering_route():
