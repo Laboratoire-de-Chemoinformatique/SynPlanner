@@ -1,5 +1,7 @@
 """Site selection, search boundaries and mapped history for automatic RMA."""
 
+import json
+
 import pytest
 from chython import smiles
 from pydantic import ValidationError
@@ -7,6 +9,12 @@ from pydantic import ValidationError
 from synplan.chem.mapping import BoundedQuery, MappingBudgetExceeded
 from synplan.chem.reaction import CanonicalRetroReactor, apply_reaction_rule
 from synplan.chem.reaction.multiapplication import apply_auto_rule
+from synplan.chem.reaction.routes.io.json import make_json
+from synplan.chem.reaction.routes.representation.deconvolution import (
+    reactions_from_route_cgr,
+)
+from synplan.chem.reaction.routes.representation.route_cgr import build_route_cgr
+from synplan.chem.reaction.routes.route import Route
 from synplan.chem.utils import mol_from_smiles
 from synplan.mcts.config import TreeConfig
 from synplan.mcts.evaluation import RandomEvaluationStrategy
@@ -274,3 +282,71 @@ def test_stereo_fallback_preserves_normal_outcomes():
     rule = "[C:1]1-[CH2:2]-[O:3]-1>>[C:1]-[C:2]-[O:3]"
     singles = list(apply_reaction_rule(target, reactor(rule)))
     assert singles and auto(target, rule) == [(p, None) for p in singles]
+
+
+def assert_history(reaction, count=3):
+    before, after = reaction.products[0], reaction.reactants[0]
+    history = reaction.meta["rma"]
+    assert history["applications"] == len(history["sites"]) == count
+    for site in history["sites"]:
+        for a, b, old in site["broken"]:
+            assert int(before.bond(a, b)) == old and not after.has_bond(a, b)
+        for a, b, new in site["formed"]:
+            assert int(after.bond(a, b)) == new and not before.has_atom(b)
+        for a, b, old, new in site["modified"]:
+            assert int(before.bond(a, b)) == old and int(after.bond(a, b)) == new
+
+
+def test_grouped_step_history_survives_route_roundtrip_and_remap():
+    tree = tree_for(linear(), "auto")
+    tree._expand_node(1)
+    winner = next(i for i in tree.children[1] if tree.nodes[i].rma)
+    route = Route.from_tree(tree, winner)
+    assert len(route.steps) == 1
+    assert_history(route.steps[0].reaction)
+    for reconcile in (False, True):
+        saved = json.loads(json.dumps(route.to_json(reconcile_atom_mapping=reconcile)))
+        assert_history(Route.from_json(saved).steps[0].reaction)
+    result = build_route_cgr({0: route.reactions_dict}, 0)
+    graph = result.cgr
+    shifted = graph.remap({n: n + 100 for n in graph}, copy=True)
+    recovered = reactions_from_route_cgr(shifted)[0]
+    assert min(recovered.products[0]) > 100
+    assert_history(recovered)
+    assert_history(route.steps[0].reaction)
+
+
+def test_two_symmetric_grouped_branches_keep_separate_maps():
+    # Open the middle ring of L5, cut it 3+3, then open both remaining
+    # rings in each half. Force a sibling O to own the would-be next O ID.
+    target = linear(5)
+    target.remap({28: 35, 35: 28, 29: 43, 43: 29})
+    tree = tree_for(target, "auto", rules=(C, BA), stock_size=2)
+    tree._expand_node(1)
+    arm = "c1ccc(o1)C(C)(C)" * 2
+    middle = mol_from_smiles(
+        "CC(=O)C(C)(C)" + arm + "C(=O)CCC(=O)C(C)(C)" + arm + "C(C)=O", clean2d=False
+    )
+    single = next(
+        i
+        for i in tree.children[1]
+        if tree.nodes[i].new_precursors[0].molecule == middle
+    )
+    tree._expand_node(single)
+    node = next(
+        i for i in tree.children[single] if len(tree.nodes[i].new_precursors) == 2
+    )
+    for _ in range(2):
+        tree._expand_node(node)
+        node = next(i for i in tree.children[node] if tree.nodes[i].rma)
+    route = Route.from_tree(tree, node)
+    assert route.solved
+    sidecar = make_json({node: route.reactions_dict}, tree=tree)[node]
+    for data in (route.to_json(), route.to_json(reconcile_atom_mapping=True), sidecar):
+        restored = Route.from_json(data)
+        groups = [s for s in restored.steps if "rma" in s.reaction.meta]
+        assert len(groups) == len({s.origin.tree_node_id for s in groups}) == 2
+        left, right = (s.reaction.reactants[0] for s in groups)
+        assert left == right and set(left).isdisjoint(right)
+        for step in groups:
+            assert_history(step.reaction, count=2)

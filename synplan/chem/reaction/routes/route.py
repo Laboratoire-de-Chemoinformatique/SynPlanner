@@ -747,6 +747,8 @@ class Route:
             step = self.steps[index]
             extra: dict[str, Any] = {}
             metadata = dict(step.reaction.meta)
+            if reconcile_atom_mapping and "rma" in metadata:
+                metadata["rma"] = reactions[index].meta["rma"]
             if step.forward_prediction is not None:
                 metadata["forward_prediction"] = deepcopy(step.forward_prediction)
             if metadata:

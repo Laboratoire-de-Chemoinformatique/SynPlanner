@@ -377,18 +377,30 @@ def _make_json_v1(
             target = steps[final_step].products[0]
             atom_nums = set(target)
 
-            # Precompute canonical SMILES and producer mapping for all products
-            prod_map = {}  # smiles -> list of step_ids
+            # Grouped openings carry mapped site histories. Two identical
+            # intermediates in separate branches may have different histories.
+            track_sites = any("rma" in reaction.meta for reaction in steps.values())
+
+            def producer_key(mol, _mapped=track_sites):
+                key = molecule_key(mol)
+                return (key, frozenset(mol)) if _mapped else key
+
+            prod_map = {}
             for sid, rxn in steps.items():
                 for prod in rxn.products:
-                    s = molecule_key(prod)
+                    s = producer_key(prod)
                     prod_map.setdefault(s, []).append(sid)
         except Exception as e:
             logger.warning("Error processing route %s: %s", route_id, e)
             continue
 
         def source_of(
-            molecule, consumer, _steps=steps, _prod_map=prod_map, _atom_nums=atom_nums
+            molecule,
+            consumer,
+            _steps=steps,
+            _prod_map=prod_map,
+            _atom_nums=atom_nums,
+            _key=producer_key,
         ):
             """The step that makes ``molecule``, matched on spelling.
 
@@ -401,7 +413,7 @@ def _make_json_v1(
             """
             prior = [
                 producer
-                for producer in _prod_map.get(molecule_key(molecule), ())
+                for producer in _prod_map.get(_key(molecule), ())
                 if consumer is None or producer < consumer
             ]
             if not prior:

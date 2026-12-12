@@ -10,6 +10,7 @@ import re
 from copy import deepcopy
 from itertools import count
 
+from synplan.chem.reaction.multiapplication import remap_rma
 from synplan.chem.reaction.routes.route import Route, Step, StepOrigin
 from synplan.chem.reaction.routes.stereo import (
     align_stereo,
@@ -198,6 +199,8 @@ def read_stereo_steps(
                 max_mappings=max_mappings,
             )
     reaction.meta.update(deepcopy(source.get("meta", {})))
+    if "rma" in reaction.meta:
+        reaction.meta["rma"] = remap_rma(reaction.meta["rma"], mapping)
     reaction.meta.update(
         stereo_source_reaction=raw,
         stereo_source_path=path,

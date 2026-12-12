@@ -506,10 +506,12 @@ class _Fold:
     def __init__(self, reactions, return_reactions_dict: bool):
         self.cgrs = [reaction.compose() for reaction in reactions]
         self.stereo_sources = {}
-        self.preserve_stereo = any(
-            has_stereo(m) for r in reactions for m in r.molecules()
+        # A CGR alone cannot recover stereo or the grouping of mapped site edits.
+        self.preserve_sources = any(
+            "rma" in r.meta or any(has_stereo(m) for m in r.molecules())
+            for r in reactions
         )
-        if self.preserve_stereo:
+        if self.preserve_sources:
             for cgr, reaction in zip(self.cgrs, reactions):
                 cgr._stereo_source = reaction.copy()
         # Depth is kept for route interpretation; step order preserves exact
@@ -528,7 +530,7 @@ class _Fold:
             {
                 len(reactions) - 1: (
                     reactions[-1].copy()
-                    if self.preserve_stereo
+                    if self.preserve_sources
                     else ReactionContainer.from_cgr(self.cgrs[-1])
                 )
             }
@@ -540,7 +542,7 @@ class _Fold:
     def label(self, step: int, cgr) -> None:
         """Record one step's deconvolution labels and route orders."""
 
-        if self.preserve_stereo:
+        if self.preserve_sources:
             self.stereo_sources[str(step + 1)] = snapshot(cgr._stereo_source, cgr)
 
         _record_deconvolution_labels(
@@ -562,7 +564,7 @@ class _Fold:
         if self.reactions_dict is not None:
             self.reactions_dict[step] = (
                 cgr._stereo_source.copy()
-                if self.preserve_stereo
+                if self.preserve_sources
                 else ReactionContainer.from_cgr(cgr)
             )
 
@@ -581,7 +583,7 @@ class _Fold:
         )
         result = {"cgr": enable_route_cgr_container(self.accum)}
         self.accum.__dict__.pop("_stereo_source", None)
-        if self.preserve_stereo:
+        if self.preserve_sources:
             self.accum.route_stereo_steps = self.stereo_sources
         if self.reactions_dict is not None:
             result["reactions_dict"] = self.reactions_dict
