@@ -23,6 +23,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   from any registered priority set, then the smallest child ID. This replaces
   dependence on set iteration order and can change which routes are found
   within a fixed search budget.
+- Re-exporting a route with `reconcile_atom_mapping=True` now checks molecular
+  identity before matching atom IDs. This prevents a stock leaf from acquiring
+  an unrelated reaction branch when two steps reuse an atom ID.
 
 ## [1.8.1]
 
