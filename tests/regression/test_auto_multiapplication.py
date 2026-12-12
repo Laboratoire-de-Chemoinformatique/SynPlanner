@@ -343,6 +343,21 @@ def test_grouped_step_history_survives_route_roundtrip_and_remap():
         reactions_from_route_cgr(graph)
 
 
+def test_grouped_step_reconstructs_when_a_furan_is_reopened():
+    middle = linear(2)
+    outcomes = auto(middle)
+    (opened,), history = outcomes[-1]
+    (reopened,), _ = outcomes[0]
+    grouped = Reaction([opened], [middle], meta={"rma": history})
+    later = Reaction([middle], [reopened])
+    route = Route(steps=(Step(grouped, middle), Step(later, reopened)))
+    with pytest.warns(UserWarning, match="preserve_transient_bonds=False"):
+        graph = route.route_cgr(preserve_transient_bonds=False)
+    restored = reactions_from_route_cgr(graph)
+    assert_history(restored[0], count=2)
+    assert restored[1].products[0] == reopened
+
+
 def test_reconciled_grouped_export_preserves_pyrrole_hydrogen():
     target = mol_from_smiles("Cc1ccc(CCc2ccc(Cc3ccc[nH]3)o2)o1", clean2d=False)
     (opened,), history = auto(target)[-1]

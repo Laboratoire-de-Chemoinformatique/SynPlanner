@@ -26,6 +26,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Re-exporting a route with `reconcile_atom_mapping=True` now checks molecular
   identity before matching atom IDs. This prevents a stock leaf from acquiring
   an unrelated reaction branch when two steps reuse an atom ID.
+- RouteCGR always retains bonds formed and broken in intermediate reactions
+  so those steps can be reconstructed. Passing `preserve_transient_bonds=False`
+  now emits a warning and keeps the bonds.
 
 ## [1.8.1]
 
