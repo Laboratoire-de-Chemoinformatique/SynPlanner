@@ -15,13 +15,12 @@ def _bonds(graph):
     return {(min(a, b), max(a, b)): bond for a, b, bond in graph.bonds()}
 
 
-def _candidate(rule) -> bool:
+def _candidate(molecule, rule) -> bool:
     """Cheap template screen. Verify connectivity on the actual molecules too."""
-    if not isinstance(rule, CanonicalRetroReactor) or not rule._one_shot:
+    template = rule.single_template if isinstance(rule, CanonicalRetroReactor) else None
+    if template is None:
         return False
-    if len(rule._patterns) != 1 or len(rule._products) != 1:
-        return False
-    left, right = rule._patterns[0], rule._products[0]
+    left, right = template
     if not set(left).issubset(right):
         return False
     removed = _bonds(left).keys() - _bonds(right).keys()
@@ -29,7 +28,11 @@ def _candidate(rule) -> bool:
         return False
     # A query may leave the element unspecified. The substrate resolves it.
     elements = [getattr(left.atom(n), "atomic_number", None) for n in removed.pop()]
-    return None in elements or elements.count(6) == 1
+    if None not in elements and elements.count(6) != 1:
+        return False
+    return molecule.connected_components_count == 1 and not any(
+        has_stereo(g) or has_stereo_groups(g) for g in (molecule, left, right)
+    )
 
 
 def remap_rma(history: dict, mapping: dict[int, int]) -> dict:
@@ -109,18 +112,12 @@ class _Site:
 
 def _combine(molecule, rule, sites):
     """Replay only the original sites, checking the same match is still valid."""
-    query = rule._patterns[0]
     history = []
     current = molecule
     for site in sites:
-        if current is not molecule:
-            if site.mapping not in query.get_mapping(
-                current,
-                automorphism_filter=False,
-                searching_scope=set(site.mapping.values()),
-            ):
-                return None
-        product = rule._patcher(current, site.mapping.copy())
+        product = rule.apply_at(current, site.mapping, recheck=current is not molecule)
+        if product is None:
+            return None
         change = _opening(current, product)
         if change is None or change[0] != site.center:
             return None
@@ -159,14 +156,7 @@ def apply_auto_rule(
     molecule can have several physical sites with the same single-site product,
     so retain their mappings separately until the grouped product has been built.
     """
-    if (
-        not _candidate(rule)
-        or molecule.connected_components_count != 1
-        or any(
-            has_stereo(g) or has_stereo_groups(g)
-            for g in (molecule, *rule._patterns, *rule._products)
-        )
-    ):
+    if not _candidate(molecule, rule):
         for products in apply_reaction_rule(
             molecule,
             rule,
@@ -178,25 +168,14 @@ def apply_auto_rule(
         return
 
     singles = {}
-    seen_matches = set()
     sites = {}
     can_group = limit > 1
     grouped = None
     try:
         with mapping_budget(max_mapping_work):
-            for mapping in rule._patterns[0].get_mapping(
-                molecule, automorphism_filter=False
-            ):
-                # Check every orientation for competing edits even if the
-                # ordinary reactor keeps only the first match per atom set.
-                keep_single = True
-                if rule._automorphism_filter:
-                    atoms = frozenset(mapping.values())
-                    keep_single = atoms not in seen_matches
-                    seen_matches.add(atoms)
-                try:
-                    product = rule._patcher(molecule, mapping.copy())
-                except InvalidAromaticRing:
+            for mapping, keep_single in rule.mapped_sites(molecule):
+                product = rule.apply_at(molecule, mapping, recheck=False)
+                if product is None:
                     can_group = False
                     continue
                 key = str(product)
@@ -224,6 +203,11 @@ def apply_auto_rule(
         # As in ordinary application, keep valid outcomes already collected.
         pass
 
+    yield from _select_outcomes(singles, grouped, limit)
+
+
+def _select_outcomes(singles, grouped, limit):
+    """Reserve one slot for a distinct, verified all-sites outcome."""
     if grouped is not None and str(grouped[0]) in singles:
         grouped = None
     # Preserve the normal enumeration order unless the cap would discard a

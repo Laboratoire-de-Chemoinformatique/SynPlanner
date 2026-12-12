@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from chython import smiles
+from chython import smiles, synthon_smiles
 from pydantic import ValidationError
 
 from synplan.chem.mapping import BoundedQuery, MappingBudgetExceeded
@@ -103,6 +103,15 @@ def test_priority_modes_and_policy_isolation(mode, count):
         assert sum(bool(tree.nodes[i].rma) for i in tree.children[1]) == int(
             priority and mode == "auto"
         )
+
+
+@pytest.mark.parametrize("mode", [False, "auto"])
+def test_priority_opening_rejects_labelled_synthons(mode):
+    target = synthon_smiles("[CH3_nuc]c1ccc(CCc2ccc(C)o2)o1")
+    tree = tree_for(target, mode)
+    with pytest.raises(TypeError, match="labelled synthon"):
+        tree._expand_node(1)
+    assert not tree.children[1]
 
 
 def test_forward_direction_never_enables_auto():
