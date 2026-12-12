@@ -88,8 +88,6 @@ the ``nmcs_*`` / ``lnmcs_ratio`` keys go under ``tree:``, and the optional
     tree:max_tree_size                       The maximum number of nodes that can be created in the search tree
     tree:max_time                            The maximum time (in seconds) for the tree search execution
     tree:max_depth                           The maximum depth of the tree, controlling how far the search can go from the root node
-    tree:max_reaction_outcomes               Maximum outcomes per rule application (default 5). For candidate ring openings in ``auto``, this limits distinct single-site and grouped outcomes together. A limit of one keeps a single-site outcome.
-    tree:max_mapping_work                    Maximum matching work per rule application (default 100000). Automatic site discovery and verification share this budget.
     tree:ucb_type                            The type of Upper Confidence Bound (UCB) used in the tree search. Options include "puct" (predictive UCB), "uct" (standard UCB), and "value" (the initial node value)
     tree:backprop_type                       The backpropagation method used during the tree search. Options are "muzero" (model-based approach) and "cumulative" (cumulative reward approach)
     tree:search_strategy                     The strategy for navigating the tree. Options are "expansion_first" (prioritizing the expansion of new nodes) and "evaluation_first" (prioritizing the evaluation of existing nodes)

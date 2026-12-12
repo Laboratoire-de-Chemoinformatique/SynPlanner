@@ -13,8 +13,9 @@ use cases:
 - A small in-house ring-formation library you trust more than the policy on
   a specific scaffold class.
 
-Priority rules bypass policy ranking and have their own counters in
-:class:`~synplan.mcts.tree.TreeStats`.
+Priority rules sit *outside* the policy network: they bypass policy
+ranking, enter sibling selection with a strong UCB prior, and are tracked
+under their own counters in :class:`~synplan.mcts.tree.TreeStats`.
 
 Passing priority rules to ``Tree``
 ----------------------------------
@@ -64,14 +65,13 @@ relation
    \mathrm{scaled\_prob} = \mathrm{prob} \times n_{\text{qualifying fragments}}
 
 so a 4-fragment priority disconnect (e.g. an Ugi 4CR-style template that
-produces four valid precursor fragments) has a prior of 4. PUCT uses
-this prior in its exploration term. Plain UCT ignores the prior.
+produces four valid precursor fragments) enters UCB with prior 4. This
+is intentional: curated multi-fragment disconnects are designed to
+dominate sibling selection over single-fragment policy children.
 
-The UCT selector first finds the highest score under the configured
-``ucb_type``. On an exact tie it prefers children from any registered
-priority set, then the smallest child ID. A higher-scoring policy child
-always wins during score-based selection. Random exploration with
-``epsilon`` bypasses this tie-break.
+If you observe ``Node.prob`` values larger than 1.0, this is expected
+behaviour when a priority set introduces non-policy rules; see the
+priority semantics section above.
 
 Iterated application
 --------------------
