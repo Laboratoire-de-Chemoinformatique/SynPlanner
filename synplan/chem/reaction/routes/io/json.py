@@ -1,6 +1,7 @@
 import json
 import logging
 from collections import defaultdict, deque
+from copy import deepcopy
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -390,15 +391,7 @@ def _make_json_v1(
         def source_of(
             molecule, consumer, _steps=steps, _prod_map=prod_map, _atom_nums=atom_nums
         ):
-            """The step that makes ``molecule``, matched on spelling.
-
-            A bare ``{step: reaction}`` carries no link between a step's product
-            and the next step's reactant, so the producer is looked up by
-            canonical SMILES among the steps that ran earlier, and which product
-            fragment it is comes from structural identity with the consuming
-            reactant -- falling back to sharing atom numbers with the target,
-            which is all there is to go on at the root.
-            """
+            """Find the earlier step that supplies this reactant occurrence."""
             prior = [
                 producer
                 for producer in _prod_map.get(molecule_key(molecule), ())
@@ -406,6 +399,40 @@ def _make_json_v1(
             ]
             if not prior:
                 return None
+            if consumer is not None and len(prior) > 1:
+                # A symmetric coupling can consume two copies of the same
+                # intermediate. A shared product object identifies its branch.
+                linked = []
+                mapped = defaultdict(list)
+                for sid in dict.fromkeys(prior):
+                    for product in _steps[sid].products:
+                        if product is molecule:
+                            linked.append((sid, product))
+                        elif product == molecule:
+                            mapped[frozenset(product)].append((sid, product))
+
+                # Independently parsed steps can share atom maps. With local
+                # numbering we need one unmatched reactant and one product left.
+                matches = linked or mapped.get(frozenset(molecule), [])
+                if not matches:
+                    siblings = [
+                        frozenset(m)
+                        for m in _steps[consumer].reactants
+                        if m == molecule
+                    ]
+                    if sum(ids not in mapped for ids in siblings) == 1:
+                        for ids in mapped.keys() - set(siblings):
+                            matches.extend(mapped[ids])
+                if len(matches) == 1:
+                    sid, product = matches[0]
+                    return sid, _steps[sid], product
+                logger.warning(
+                    "Ambiguous producers %s for %s at step %s",
+                    prior,
+                    molecule,
+                    consumer,
+                )
+                return None, None, None
             step_id = max(prior)
             reaction = _steps[step_id]
             product = next((p for p in reaction.products if p == molecule), None)
@@ -422,14 +449,14 @@ def _make_json_v1(
             reaction = _steps[step_id]
             extra = {}
             metadata = dict(reaction.meta)
-            if metadata:
-                extra["meta"] = metadata
             if _meta and step_id in _meta:
                 fields = dict(_meta[step_id])
                 metadata.update(fields.pop("meta", {}))
                 extra.update(fields)
-                if metadata:
-                    extra["meta"] = metadata
+            if "rma" in metadata:
+                metadata["rma"] = deepcopy(metadata["rma"])
+            if metadata:
+                extra["meta"] = metadata
             return mapped_smiles(reaction), extra
 
         # Build route tree and store
@@ -437,7 +464,6 @@ def _make_json_v1(
         if tree_node is not None and tree is not None:
             assessed_route = getattr(tree, "assessed_routes", {}).get(route_id)
             if assessed_route is not None and assessed_route.assessment is not None:
-                from copy import deepcopy
                 from dataclasses import asdict
 
                 from synplan.chem.reaction.routes.route import Route

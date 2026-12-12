@@ -7,6 +7,8 @@ from copy import deepcopy
 
 from chython.containers import CGRContainer
 
+from synplan.chem.reaction.site_history import remap_rma
+
 
 class RouteCGRContainer(CGRContainer):
     """CGRContainer subclass used for composed synthetic route CGRs.
@@ -22,39 +24,48 @@ class RouteCGRContainer(CGRContainer):
 
     def flush_cache(self):
         stereo = self.__dict__.get("route_stereo_steps")
+        histories = self.__dict__.get("route_rma_steps")
         super().flush_cache()
+        if histories is not None:
+            self.route_rma_steps = histories
         if stereo is not None:
             self.route_stereo_steps = stereo
 
-    def copy(self, **kwargs):
-        result = super().copy(**kwargs)
-        if hasattr(self, "route_stereo_steps"):
-            result.route_stereo_steps = deepcopy(self.route_stereo_steps)
+    def _copy_step_data(self, result):
+        for name in ("route_stereo_steps", "route_rma_steps"):
+            if hasattr(self, name):
+                setattr(result, name, deepcopy(getattr(self, name)))
         return result
 
+    def copy(self, **kwargs):
+        return self._copy_step_data(super().copy(**kwargs))
+
     def substructure(self, atoms, **kwargs):
-        result = super().substructure(atoms, **kwargs)
-        if hasattr(self, "route_stereo_steps"):
-            result.route_stereo_steps = deepcopy(self.route_stereo_steps)
-        return result
+        return self._copy_step_data(super().substructure(atoms, **kwargs))
 
     def remap(self, mapping, *, copy=False):
         snapshots = None
         if hasattr(self, "route_stereo_steps"):
-            from .deconvolution import reactions_from_route_cgr
+            from .deconvolution import _source_reactions
             from .stereo import snapshot
 
             snapshots = {}
-            for step, reaction in reactions_from_route_cgr(self).items():
+            for step, reaction in _source_reactions(self).items():
                 for molecule in reaction.molecules():
                     molecule.remap(
                         {n: m for n, m in mapping.items() if molecule.has_atom(n)}
                     )
                 reaction.flush_cache()
                 snapshots[str(step + 1)] = snapshot(reaction, reaction.compose())
+        histories = getattr(self, "route_rma_steps", None)
         result = super().remap(mapping, copy=copy)
+        target = result if copy else self
         if snapshots is not None:
-            (result if copy else self).route_stereo_steps = snapshots
+            target.route_stereo_steps = snapshots
+        if histories is not None:
+            target.route_rma_steps = {
+                step: remap_rma(history, mapping) for step, history in histories.items()
+            }
         return result
 
     def depict(self, *args, **kwargs):

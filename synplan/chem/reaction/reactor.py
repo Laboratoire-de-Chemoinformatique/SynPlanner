@@ -31,6 +31,15 @@ class Reaction(ReactionContainer):
     """Reaction class used for a general representation of reaction."""
 
 
+def _validate_reactor_input(molecule: MoleculeContainer) -> None:
+    """Plain SMARTS matching cannot preserve synthon labels."""
+    if isinstance(molecule, SynthonContainer) and molecule.synthon_labels:
+        raise TypeError(
+            f"refusing to apply a label-blind reaction rule to the labelled "
+            f"synthon {molecule}: it would silently strip the labels"
+        )
+
+
 class CanonicalRetroReactor(Reactor):
     """Reactor subclass that emits **already-canonical** products in a
     single aromatization pass.
@@ -53,6 +62,50 @@ class CanonicalRetroReactor(Reactor):
         elif "patterns" in kwargs:
             kwargs["patterns"] = tuple(bounded_query(q) for q in kwargs["patterns"])
         super().__init__(*args, **kwargs)
+
+    @property
+    def single_template(self):
+        """Return the two patterns for a one-shot, one-to-one rule."""
+        if self._one_shot and len(self._patterns) == len(self._products) == 1:
+            return self._patterns[0], self._products[0]
+        return None
+
+    def mapped_sites(
+        self, molecule: MoleculeContainer
+    ) -> Iterator[tuple[dict[int, int], bool]]:
+        """Yield every orientation and whether ordinary matching would keep it."""
+        _validate_reactor_input(molecule)
+        template = self.single_template
+        if template is None:
+            return
+        query, _ = template
+        seen = set()
+        for mapping in query.get_mapping(molecule, automorphism_filter=False):
+            if self._automorphism_filter:
+                atoms = frozenset(mapping.values())
+                keep = atoms not in seen
+                seen.add(atoms)
+                yield mapping, keep
+            else:
+                yield mapping, True
+
+    def apply_at(
+        self, molecule: MoleculeContainer, mapping: dict[int, int], *, recheck: bool
+    ) -> MoleculeContainer | None:
+        """Patch a known site, rechecking it if another site was already edited."""
+        _validate_reactor_input(molecule)
+        template = self.single_template
+        if template is None:
+            return None
+        query, _ = template
+        if recheck and mapping not in query.get_mapping(
+            molecule, automorphism_filter=False, searching_scope=set(mapping.values())
+        ):
+            return None
+        try:
+            return self._patcher(molecule, mapping.copy())
+        except InvalidAromaticRing:
+            return None
 
     def _patcher(
         self, structure: MoleculeContainer, mapping: dict[int, int]
@@ -196,11 +249,7 @@ def apply_reaction_rule(
         vanish with no error. A caller holding a labelled synthon must strip
         the labels or stop, not expand it here.
     """
-    if isinstance(molecule, SynthonContainer) and molecule.synthon_labels:
-        raise TypeError(
-            f"refusing to apply a label-blind reaction rule to the labelled "
-            f"synthon {molecule}: it would silently strip the labels"
-        )
+    _validate_reactor_input(molecule)
 
     work_budget = MappingBudget(max_mapping_work)
     if isinstance(reaction_rule, Reactor) and not isinstance(

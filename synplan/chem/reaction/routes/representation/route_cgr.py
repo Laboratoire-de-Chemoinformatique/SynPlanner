@@ -1,4 +1,5 @@
 import logging
+from copy import deepcopy
 from typing import TYPE_CHECKING
 
 from chython.containers import CGRContainer, MoleculeContainer, ReactionContainer
@@ -21,6 +22,7 @@ from synplan.chem.reaction.routes.representation.stereo import (
     remap_source_cgr,
     snapshot,
 )
+from synplan.chem.reaction.site_history import remap_rma
 from synplan.chem.stereo import has_stereo
 
 if TYPE_CHECKING:
@@ -505,6 +507,12 @@ class _Fold:
 
     def __init__(self, reactions, return_reactions_dict: bool):
         self.cgrs = [reaction.compose() for reaction in reactions]
+        # Histories are keyed by reaction index, like reactions_dict.
+        self.rma_steps = {
+            i: deepcopy(r.meta["rma"])
+            for i, r in enumerate(reactions)
+            if "rma" in r.meta
+        }
         self.stereo_sources = {}
         self.preserve_stereo = any(
             has_stereo(m) for r in reactions for m in r.molecules()
@@ -512,6 +520,7 @@ class _Fold:
         if self.preserve_stereo:
             for cgr, reaction in zip(self.cgrs, reactions):
                 cgr._stereo_source = reaction.copy()
+                cgr._stereo_source.meta.pop("rma", None)
         # Depth is kept for route interpretation; step order preserves exact
         # chronological route identity for hashing.
         self.route_orders = _route_order_depths(reactions)
@@ -524,18 +533,27 @@ class _Fold:
         self.bond_states = {}
         self.accum = self.cgrs[-1]
         self.max_num = _next_atom_number(*self.cgrs)
-        self.reactions_dict = (
-            {
-                len(reactions) - 1: (
-                    reactions[-1].copy()
-                    if self.preserve_stereo
-                    else ReactionContainer.from_cgr(self.cgrs[-1])
+        self.reactions_dict = {} if return_reactions_dict else None
+        if return_reactions_dict and self.rma_steps:
+            # Reconciled exports need the actual participants. Decomposition
+            # can invent by-products and loses implicit H on pyrrole nitrogen.
+            self.reactions_dict = {i: r.copy() for i, r in enumerate(reactions)}
+        last = len(reactions) - 1
+        self.label(last, self.accum)
+        self.keep(last, self.accum)
+
+    def remap(self, step, cgr, mapping, *, copy=True):
+        """Apply the same map to the step graph and any recorded site edits."""
+        if step in self.rma_steps:
+            self.rma_steps[step] = remap_rma(self.rma_steps[step], mapping)
+        if self.reactions_dict is not None and self.rma_steps:
+            reaction = self.reactions_dict[step]
+            for molecule in reaction.molecules():
+                molecule.remap(
+                    {n: m for n, m in mapping.items() if molecule.has_atom(n)}
                 )
-            }
-            if return_reactions_dict
-            else None
-        )
-        self.label(len(reactions) - 1, self.cgrs[-1])
+            reaction.flush_cache()
+        return remap_source_cgr(cgr, mapping, copy=copy)
 
     def label(self, step: int, cgr) -> None:
         """Record one step's deconvolution labels and route orders."""
@@ -559,7 +577,11 @@ class _Fold:
     def keep(self, step: int, cgr) -> None:
         """Hold the step's reaction, when the caller asked for them."""
 
-        if self.reactions_dict is not None:
+        if self.reactions_dict is None:
+            return
+        if step in self.rma_steps:
+            self.reactions_dict[step].meta["rma"] = deepcopy(self.rma_steps[step])
+        if not self.rma_steps:
             self.reactions_dict[step] = (
                 cgr._stereo_source.copy()
                 if self.preserve_stereo
@@ -583,6 +605,8 @@ class _Fold:
         self.accum.__dict__.pop("_stereo_source", None)
         if self.preserve_stereo:
             self.accum.route_stereo_steps = self.stereo_sources
+        if self.rma_steps:
+            self.accum.route_rma_steps = self.rma_steps
         if self.reactions_dict is not None:
             result["reactions_dict"] = self.reactions_dict
         return result
@@ -621,7 +645,7 @@ def _compose_route_cgr_legacy(
       - on error: None
     """
 
-    def remap_composition_conflicts(curr_cgr, accum_cgr, start_num):
+    def remap_composition_conflicts(step, curr_cgr, accum_cgr, start_num):
         used_nums = set(curr_cgr) | set(accum_cgr)
         remap = {}
         next_num = start_num
@@ -646,7 +670,7 @@ def _compose_route_cgr_legacy(
             next_num += 1
 
         if remap:
-            curr_cgr = remap_source_cgr(curr_cgr, remap)
+            curr_cgr = fold.remap(step, curr_cgr, remap)
         return curr_cgr, next_num, remap
 
     def update_react_remaps_for_conflicts(react_dict, reaction, remap):
@@ -674,7 +698,7 @@ def _compose_route_cgr_legacy(
         # fold backwards through the earlier steps
         for idx in range(len(reactions) - 2, -1, -1):
             curr_cgr, fold.max_num, _ = remap_composition_conflicts(
-                fold.cgrs[idx], fold.accum, fold.max_num
+                idx, fold.cgrs[idx], fold.accum, fold.max_num
             )
             fold.label(idx, curr_cgr)
             fold.accum = _compose_cgrs(curr_cgr, fold.accum, preserve_transient_bonds)
@@ -704,7 +728,7 @@ def _compose_route_cgr_legacy(
             prev_remap = react_dict.get(tuple_atoms, {})
 
             if prev_remap:
-                curr_cgr = remap_source_cgr(curr_cgr, prev_remap)
+                curr_cgr = fold.remap(step, curr_cgr, prev_remap)
 
             # identify new atom-numbers for any overlap
             target_block = process_target_blocks(
@@ -734,7 +758,7 @@ def _compose_route_cgr_legacy(
                     if curr_cgr.has_atom(source) and not curr_cgr.has_atom(target)
                 }
             if dict_map:
-                curr_cgr = remap_source_cgr(curr_cgr, dict_map, copy=False)
+                curr_cgr = fold.remap(step, curr_cgr, dict_map, copy=False)
 
             # update our react_dict & bb_set
             react_dict, bb_set = update_reaction_dict(
@@ -745,10 +769,10 @@ def _compose_route_cgr_legacy(
 
             # apply the new overlap-mapping
             if mapping:
-                curr_cgr = remap_source_cgr(curr_cgr, mapping, copy=False)
+                curr_cgr = fold.remap(step, curr_cgr, mapping, copy=False)
 
             curr_cgr, fold.max_num, conflict_mapping = remap_composition_conflicts(
-                curr_cgr, accum_cgr, fold.max_num
+                step, curr_cgr, accum_cgr, fold.max_num
             )
             update_react_remaps_for_conflicts(react_dict, reaction, conflict_mapping)
             fold.label(step, curr_cgr)

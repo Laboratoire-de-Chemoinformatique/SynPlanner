@@ -697,9 +697,8 @@ class Route:
             reactions = dict(result.reactions_dict)
             # Composition rewrites every step: it renumbers them onto one atom
             # numbering and hands back the by-products the search's steps left
-            # out. Neither the objects nor the numbering survive, so the link
-            # falls back to spelling, the way a route read out of a file is
-            # linked -- an earlier step that makes what this one consumes.
+            # out. Match each reactant to an earlier product by structure,
+            # then use the reconciled atom maps to distinguish copies.
             products = {}
             for index, step in enumerate(self.steps):
                 composed = next(
@@ -713,19 +712,17 @@ class Route:
             target = products[root_step(self.steps)]
 
             def source_of(mol: MoleculeContainer, consumer: int | None):
-                """Which earlier step makes ``mol`` -- by the atoms they share.
+                """Find the matching product with the most shared atom IDs.
 
-                Composition numbers every step onto one graph, so the step whose
-                product is built from these atoms is the one that made it. Two
-                steps making the same molecule are still two steps, and spelling
-                could not tell them apart.
+                A stock leaf can reuse a local atom ID from an unrelated
+                intermediate. Only products of the same molecule can supply it.
                 """
                 atoms = frozenset(mol)
                 shared, index = max(
                     (
                         (len(atoms & frozenset(product)), earlier)
                         for earlier, product in products.items()
-                        if consumer is None or earlier < consumer
+                        if (consumer is None or earlier < consumer) and product == mol
                     ),
                     default=(0, None),
                 )
@@ -747,6 +744,8 @@ class Route:
             step = self.steps[index]
             extra: dict[str, Any] = {}
             metadata = dict(step.reaction.meta)
+            if "rma" in metadata:
+                metadata["rma"] = deepcopy(reactions[index].meta["rma"])
             if step.forward_prediction is not None:
                 metadata["forward_prediction"] = deepcopy(step.forward_prediction)
             if metadata:

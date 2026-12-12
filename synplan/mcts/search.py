@@ -276,6 +276,7 @@ def run_search(
         "policy_rules_tried",
         "priority_rules_succeeded",
         "policy_rules_succeeded",
+        "mapping_budget_exhaustions",
     ]
 
     # Load resources

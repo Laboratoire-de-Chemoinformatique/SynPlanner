@@ -1,6 +1,7 @@
 """Exercise priority-rule input through a single-target CLI search."""
 
 import csv
+import json
 import pickle
 
 import pytest
@@ -59,6 +60,46 @@ def write_config(tmp_path, tree):
     (tmp_path / "config.yaml").write_text(
         yaml.safe_dump({"tree": tree, "node_expansion": {}})
     )
+
+
+def test_auto_priority_rule_cli_exports_one_grouped_step(
+    tmp_path, monkeypatch, planning_args
+):
+    class EmptyPolicy:
+        def predict_reaction_rules(self, *_):
+            return iter(())
+
+    monkeypatch.setattr(cli, "load_policy_function", lambda **_: EmptyPolicy())
+    monkeypatch.setattr(search, "load_policy_function", lambda **_: EmptyPolicy())
+    (tmp_path / "targets.smi").write_text("Cc1ccc(CCc2ccc(C)o2)o1\n")
+    (tmp_path / "stock.smi").write_text(
+        str(smiles("CC(=O)CCC(=O)CCC(=O)CCC(=O)C")) + "\n"
+    )
+    rule = ">>".join(reversed(CYCLIC_RULE.split(">>")))
+    (tmp_path / "priority.csv").write_text(f"rule_smarts\n{rule}\n")
+    write_config(
+        tmp_path,
+        {
+            "max_iterations": 1,
+            "min_mol_size": 0,
+            "max_depth": 1,
+            "priority_rule_multiapplication": "auto",
+        },
+    )
+    result = CliRunner().invoke(
+        cli.synplan, [*planning_args, "--priority_rules", "priority.csv"]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    [[root]] = json.loads((tmp_path / "out/extracted_routes.json").read_text())
+    [step] = root["children"]
+    assert step["rule_source"] == "priority"
+    assert step["meta"]["rma"]["applications"] == 2
+    assert step["children"][0]["in_stock"]
+    mapped = json.loads(
+        (tmp_path / "out/extracted_routes_html/mapped_routes_0.json").read_text()
+    )
+    [exported] = mapped.values()
+    assert exported["children"][0]["meta"]["rma"] == step["meta"]["rma"]
 
 
 @pytest.mark.parametrize(

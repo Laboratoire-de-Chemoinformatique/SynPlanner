@@ -12,8 +12,11 @@ safety net for any genuinely unrecoverable tree.
 
 from __future__ import annotations
 
+import pytest
 from chython import smiles as read_smiles
+from chython.containers import ReactionContainer
 
+from synplan.chem.reaction.routes.contracts import RouteExportError
 from synplan.chem.reaction.routes.io import make_json, route_tree_has_null_node
 
 
@@ -84,6 +87,72 @@ def test_make_json_recovers_disjoint_numbering_route():
     # Valid route unaffected.
     assert out[5]["type"] == "mol"
     assert out[5]["smiles"] == "CCCN"
+
+
+def test_grouped_history_keeps_unique_producer_with_local_maps():
+    steps = _disjoint_numbering_route_steps()
+    history = {"applications": 2, "sites": [{"broken": [[1, 2, 1]]}, {}]}
+    steps[1].meta["rma"] = history
+
+    reaction = make_json({9: steps})[9]["children"][0]
+    assert reaction["children"][0]["children"][0]["type"] == "reaction"
+    reaction["meta"]["rma"]["sites"][0]["broken"].clear()
+    assert history["sites"][0]["broken"] == [[1, 2, 1]]
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_shared_product_objects_distinguish_reused_local_maps(grouped):
+    # Both branches make ethane with the same local numbers. Their links
+    # to the next reactions still identify which precursor supplied each.
+    left = read_smiles("CCBr>>[CH3:1][CH3:2]")
+    right = read_smiles("CCCl>>[CH3:1][CH3:2]")
+    a = ReactionContainer(left.products, [read_smiles("CCO")])
+    b = ReactionContainer(right.products, [read_smiles("CCN")])
+    last = ReactionContainer([a.products[0], b.products[0]], [read_smiles("CCNCC")])
+    if grouped:
+        last.meta["rma"] = {"applications": 2, "sites": [{}, {}]}
+    steps = dict(enumerate((left, right, a, b, last)))
+    branches = make_json({9: steps}, strict=True)[9]["children"][0]["children"]
+    sources = {}
+    for branch in branches:
+        intermediate = branch["children"][0]["children"][0]
+        sources[branch["smiles"]] = intermediate["children"][0]["children"][0]["smiles"]
+    assert sources == {"CCO": "CCBr", "CCN": "CCCl"}
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_local_producer_when_sibling_maps_match(grouped):
+    steps = {
+        0: read_smiles("[Br:60]>>[C:50][C:51]"),
+        1: read_smiles("[Cl:70]>>[C:71][C:72]"),
+        2: read_smiles("[C:1][C:2].[C:71][C:72]>>[O:1]=[O:2]"),
+    }
+    if grouped:
+        steps[2].meta["rma"] = {"applications": 2, "sites": [{}, {}]}
+    children = make_json({9: steps}, strict=True)[9]["children"][0]["children"]
+    leaves = [node["children"][0]["children"][0]["smiles"] for node in children]
+    assert sorted(leaves) == ["Br", "Cl"]
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize(
+    "reactants",
+    [
+        "[C:1][C:2]",  # Two possible producers.
+        "[C:1][C:2].[C:3][C:4].[C:71][C:72]",  # Two copies, one producer left.
+    ],
+)
+def test_ambiguous_producers(grouped, reactants, caplog):
+    steps = {
+        0: read_smiles("[Br:60]>>[C:50][C:51]"),
+        1: read_smiles("[Cl:70]>>[C:71][C:72]"),
+        2: read_smiles(f"{reactants}>>[O:1]=[O:2]"),
+    }
+    if grouped:
+        steps[2].meta["rma"] = {"applications": 2, "sites": [{}, {}]}
+    with pytest.raises(RouteExportError):
+        make_json({9: steps}, strict=True)
+    assert "Ambiguous producers" in caplog.text
 
 
 def test_make_json_keep_ids_false_recovers_disjoint_numbering_route():

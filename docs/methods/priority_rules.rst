@@ -76,8 +76,8 @@ priority semantics section above.
 Iterated application
 --------------------
 
-``TreeConfig.priority_rule_multiapplication`` (alias kwarg
-``apply_reaction_rule(multirule=True, rm_dup=True)``) repeatedly
+Setting ``TreeConfig.priority_rule_multiapplication=True`` calls
+``apply_reaction_rule(multirule=True, rm_dup=True)`` and repeatedly
 applies the same rule to its own product set until no new tuple is
 produced. The flag fires for *every* priority source in the mapping,
 not for the policy.
@@ -85,6 +85,46 @@ not for the policy.
 The intended use is bulk transformations such as stripping every
 Boc/Cbz/etc. protective group from a fully protected substrate in one
 expansion step.
+
+The default (``False``) applies a rule once per outcome.
+
+Automatic ring openings
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``priority_rule_multiapplication: auto`` under ``tree`` in the planning YAML
+or pass ``priority_rule_multiapplication="auto"`` to ``TreeConfig``. In
+retrosynthesis, this adds at most one combined outcome to the single-site
+outcomes. Forward searches use single applications.
+
+The planner checks the mapped template and the actual transformation.
+An opening must break one ring carbon–heteroatom bond, remove one independent
+cycle and yield one connected precursor. It must retain the original atoms,
+their elements, isotopes, charges and radical states, and preserve carbon–carbon
+connectivity. Bond orders may change. A carbon–carbon cut in a macrocycle
+remains an individual choice even when it leaves a single molecule.
+
+The planner identifies sites on the original molecule before merging identical
+structures. Two orientations of the same ring can describe one site. Sites can
+share unchanged SMARTS context, but their edited atoms must be disjoint.
+The same matches must remain valid in both traversal orders and give the
+same final structure. A newly exposed site is available at a later expansion.
+In particular, three independent furan openings can yield two distinct
+single-site precursors by symmetry and one fully opened precursor. Partial
+combinations remain reachable through successive search steps.
+
+For candidate openings, ``max_reaction_outcomes`` limits distinct outcomes per
+parent and rule. A limit of one keeps a single-site outcome. Larger limits
+reserve one slot for a valid combined outcome. The matcher shares
+``max_mapping_work`` across discovery and verification. An interrupted match,
+overlapping centers, competing orientations or explicit stereochemistry on
+the molecule or rule leave only the valid single-site outcomes.
+
+Each combined opening occupies one search step. Its reaction metadata
+``meta.rma`` contains ``applications`` and a list of ``sites`` in application
+order. In the retrosynthetic direction, each site records ``broken`` and
+``formed`` bonds as ``[atom_map_1, atom_map_2, order]`` and ``modified`` bonds as
+``[atom_map_1, atom_map_2, old_order, new_order]``. Grouping represents a search
+choice and does not establish that the chemistry can be performed in one pot.
 
 SMARTS dialect note
 -------------------

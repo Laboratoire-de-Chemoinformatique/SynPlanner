@@ -4,6 +4,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field, fields
 from hashlib import sha256
 from itertools import pairwise
@@ -20,8 +21,10 @@ from synplan.chem.building_blocks import (
 )
 from synplan.chem.precursor import Precursor
 from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
+from synplan.chem.reaction.multiapplication import apply_auto_rule
 from synplan.chem.reaction.routes.route import Route
 from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
+from synplan.chem.reaction.site_history import RMAHistory, remap_rma
 from synplan.chem.stereo import (
     StereoObligations,
     UnresolvedStereo,
@@ -97,6 +100,7 @@ class TreeStats:
     first_solution_time: float | None = None
     routes_found_at: list[tuple[int, float]] = field(default_factory=list)
     iterations_without_expansion: int = 0
+    mapping_budget_exhaustions: int = 0
     stereo_incompatible_outcomes: int = 0
     stereo_unresolved_outcomes: int = 0
     stereo_incomplete_assessments: int = 0
@@ -292,6 +296,7 @@ class Tree:
         self.children: dict[int, set[int]] = {1: set()}
         self.winning_nodes: list[int] = []
         self.proposal_nodes: list[int] = []
+        self.mapping_diagnostics: list[dict] = []
         self.stereo_diagnostics: list[dict] = []
         self.visited_nodes: set[int] = set()
         self.expanded_nodes: set[int] = set()
@@ -502,6 +507,14 @@ class Tree:
 
         return target_node
 
+    def _record_diagnostic(self, diagnostic: dict) -> None:
+        if diagnostic.get("reason") == "mapping_budget_exceeded":
+            self.mapping_diagnostics.append(diagnostic)
+            self.stats.mapping_budget_exhaustions += 1
+        else:
+            self.stereo_diagnostics.append(diagnostic)
+            self.stats.stereo_incomplete_assessments += 1
+
     def _expand_node(self, node_id: int) -> None:
         """Expands the node by generating new precursors using the policy function.
 
@@ -532,27 +545,38 @@ class Tree:
                 break
             self._increment_rule_stats(candidate.rule_source, tried=1)
             rule_produced = False
-            # Multi-application fires for any priority source (every source
-            # other than "policy"); the configured boolean is a global switch.
-            enable_multirule = bool(
-                candidate.rule_source != POLICY_SOURCE_NAME
-                and self.config.priority_rule_multiapplication
-            )
             diagnostics = []
-            for products in apply_reaction_rule(
-                curr_node.curr_precursor.molecule,
-                candidate.rule,
-                top_reactions_num=self.config.max_reaction_outcomes,
-                multirule=enable_multirule,
-                rm_dup=enable_multirule,
-                max_mapping_work=self.config.max_mapping_work,
-                diagnostics=diagnostics,
-            ):
-                if self._add_child_if_new(context, products, candidate):
+            molecule = curr_node.curr_precursor.molecule
+            mode = (
+                self.config.priority_rule_multiapplication
+                if candidate.rule_source != POLICY_SOURCE_NAME
+                else False
+            )
+            if mode == "auto" and self.config.direction == "retro":
+                outcomes = apply_auto_rule(
+                    molecule,
+                    candidate.rule,
+                    limit=self.config.max_reaction_outcomes,
+                    max_mapping_work=self.config.max_mapping_work,
+                    diagnostics=diagnostics,
+                )
+            else:
+                products_iter = apply_reaction_rule(
+                    molecule,
+                    candidate.rule,
+                    top_reactions_num=self.config.max_reaction_outcomes,
+                    multirule=mode is True,
+                    rm_dup=mode is True,
+                    max_mapping_work=self.config.max_mapping_work,
+                    diagnostics=diagnostics,
+                )
+                outcomes = ((products, None) for products in products_iter)
+            for products, rma in outcomes:
+                if self._add_child_if_new(context, products, candidate, rma=rma):
                     rule_produced = True
                     expanded = True
             for diagnostic in diagnostics:
-                self.stereo_diagnostics.append(
+                self._record_diagnostic(
                     {
                         "node": node_id,
                         "rule_key": self._make_rule_key(
@@ -561,7 +585,6 @@ class Tree:
                         **diagnostic,
                     }
                 )
-                self.stats.stereo_incomplete_assessments += 1
 
             if rule_produced:
                 self._increment_rule_stats(candidate.rule_source, succeeded=1)
@@ -570,8 +593,7 @@ class Tree:
         for diagnostic in curr_node.curr_precursor.molecule.meta.pop(
             "query_assessment_diagnostics", ()
         ):
-            self.stereo_diagnostics.append({"node": node_id, **diagnostic})
-            self.stats.stereo_incomplete_assessments += 1
+            self._record_diagnostic({"node": node_id, **diagnostic})
         self.stats.expansion_calls += 1
         if expanded:
             self.stats.expansion_successes += 1
@@ -637,6 +659,8 @@ class Tree:
         context: _ExpansionContext,
         products,
         candidate: _RuleCandidate,
+        *,
+        rma: RMAHistory | None = None,
     ) -> bool:
         """Add a child node if the generated products form a new valid state."""
 
@@ -650,6 +674,19 @@ class Tree:
         rule_source = candidate.rule_source
 
         products = [m.copy() for m in products]
+        if rma is not None:
+            # A local patch allocates above the current fragment's largest ID.
+            # Its siblings can already own those numbers, even for the same element.
+            last_id = max(
+                max(p.molecule)
+                for ancestor in self.route_node_ids(node_id)
+                for p in self.nodes[ancestor].new_precursors
+            )
+            added = set(products[0]).difference(curr_node.curr_precursor.molecule)
+            if added and min(added) <= last_id:
+                mapping = {n: last_id + i for i, n in enumerate(sorted(added), 1)}
+                products[0].remap(mapping)
+                rma = remap_rma(rma, mapping)
         if self.config.stereo_mode == "off":
             for molecule in products:
                 molecule.clean_stereo()
@@ -790,7 +827,7 @@ class Tree:
         # Pruning must retain path obligations and stereo operation provenance.
         for precursor in new_precursor:
             for diagnostic in precursor.stock_diagnostics:
-                self.stereo_diagnostics.append(
+                self._record_diagnostic(
                     {
                         "node": node_id,
                         "rule_key": rule_key,
@@ -798,7 +835,6 @@ class Tree:
                         **diagnostic,
                     }
                 )
-                self.stats.stereo_incomplete_assessments += 1
         # State comparison is linear in explicitly stored records, never in all
         # possible stereoisomer assignments.
         history = curr_node.stereo_history
@@ -839,6 +875,7 @@ class Tree:
             stereo_evidence=tuple(evidence),
             stereo_history=history,
             forward_prediction=forward_prediction,
+            rma=rma,
         )
 
         for np in new_precursor:
@@ -1218,6 +1255,11 @@ class Tree:
                 [x.molecule for x in after.new_precursors],
                 [before.curr_precursor.molecule],
                 meta={
+                    **(
+                        {"rma": deepcopy(after.rma)}
+                        if getattr(after, "rma", None)
+                        else {}
+                    ),
                     "stereo_events": list(after.stereo_events),
                     "stereo_obligations": list(after.stereo_obligations.local)
                     if after.stereo_obligations is not before.stereo_obligations
@@ -1516,6 +1558,7 @@ class Tree:
             "stop_reason": self.stop_reason,
             "forward_statistics": dict(self.forward_stats),
             "solved": len(self.winning_nodes) > 0,
+            "mapping_budget_exhaustions": self.stats.mapping_budget_exhaustions,
             "stereo_proposals": len(self.proposal_nodes),
             "stereo_incompatible_outcomes": self.stats.stereo_incompatible_outcomes,
             "stereo_unresolved_outcomes": self.stats.stereo_unresolved_outcomes,

@@ -5,6 +5,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.2]
+
+### Added
+
+- Set `tree.priority_rule_multiapplication: auto` to offer single-site
+  disconnections and one combined opening of independent rings that preserve
+  the carbon skeleton. Each backbone cut remains a separate search decision.
+  Existing `false` and `true` settings generate the same rule outcomes as before.
+- Grouped openings record the application count and mapped bond edits for
+  each site in reaction metadata. Route exports keep the histories of identical
+  intermediates on separate branches distinct.
+
+### Fixed
+
+- When children tie for the highest selection score, UCT now prefers rules
+  from any registered priority set, then the smallest child ID. This replaces
+  dependence on set iteration order and can change which routes are found
+  within a fixed search budget.
+- Re-exporting a route with `reconcile_atom_mapping=True` now checks molecular
+  identity before matching atom IDs. This prevents a stock leaf from acquiring
+  an unrelated reaction branch when two steps reuse an atom ID.
+
 ## [1.8.1]
 
 ### Added
