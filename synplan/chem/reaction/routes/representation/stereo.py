@@ -8,7 +8,6 @@ import json
 from copy import deepcopy
 from hashlib import sha256
 
-from synplan.chem.reaction.multiapplication import remap_rma
 from synplan.chem.stereo import parse_smiles_preserving_stereo
 
 
@@ -49,15 +48,6 @@ def restore(record, cgr):
     return reaction
 
 
-def remap_source_reaction(reaction, mapping):
-    """Keep mapped site edits in the same numbering as their reaction."""
-    for molecule in reaction.molecules():
-        molecule.remap({n: m for n, m in mapping.items() if molecule.has_atom(n)})
-    if "rma" in reaction.meta:
-        reaction.meta["rma"] = remap_rma(reaction.meta["rma"], mapping)
-    reaction.flush_cache()
-
-
 def remap_source_cgr(cgr, mapping, *, copy=True):
     source = getattr(cgr, "_stereo_source", None)
     result = cgr.remap(mapping, copy=copy)
@@ -65,6 +55,8 @@ def remap_source_cgr(cgr, mapping, *, copy=True):
         result = cgr
     if source is not None:
         source = source.copy()
-        remap_source_reaction(source, mapping)
+        for molecule in source.molecules():
+            molecule.remap({n: m for n, m in mapping.items() if molecule.has_atom(n)})
+        source.flush_cache()
         result._stereo_source = source
     return result

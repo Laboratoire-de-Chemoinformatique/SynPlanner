@@ -7,14 +7,15 @@ from chython import smiles, synthon_smiles
 from pydantic import ValidationError
 
 from synplan.chem.mapping import BoundedQuery, MappingBudgetExceeded
-from synplan.chem.reaction import CanonicalRetroReactor, apply_reaction_rule
+from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
 from synplan.chem.reaction.multiapplication import apply_auto_rule
 from synplan.chem.reaction.routes.io.json import make_json
 from synplan.chem.reaction.routes.representation.deconvolution import (
     reactions_from_route_cgr,
 )
 from synplan.chem.reaction.routes.representation.route_cgr import build_route_cgr
-from synplan.chem.reaction.routes.route import Route
+from synplan.chem.reaction.routes.route import Route, Step
+from synplan.chem.reaction.routes.stereo_io import read_stereo_route
 from synplan.chem.utils import mol_from_smiles
 from synplan.mcts.config import TreeConfig
 from synplan.mcts.evaluation import RandomEvaluationStrategy
@@ -313,16 +314,88 @@ def test_grouped_step_history_survives_route_roundtrip_and_remap():
     route = Route.from_tree(tree, winner)
     assert len(route.steps) == 1
     assert_history(route.steps[0].reaction)
+    exported = route.to_json()
+    exported["children"][0]["meta"]["rma"]["sites"][0]["broken"].clear()
+    assert route.steps[0].reaction.meta["rma"]["sites"][0]["broken"]
+    assert route.steps[0].reaction.meta["rma"] is not tree.nodes[winner].rma
     for reconcile in (False, True):
         saved = json.loads(json.dumps(route.to_json(reconcile_atom_mapping=reconcile)))
         assert_history(Route.from_json(saved).steps[0].reaction)
     result = build_route_cgr({0: route.reactions_dict}, 0)
     graph = result.cgr
+    assert not hasattr(graph, "route_stereo_steps")
+    assert set(graph.route_rma_steps) == {0}
     shifted = graph.remap({n: n + 100 for n in graph}, copy=True)
     recovered = reactions_from_route_cgr(shifted)[0]
     assert min(recovered.products[0]) > 100
     assert_history(recovered)
     assert_history(route.steps[0].reaction)
+    a, b, _ = graph.route_rma_steps[0]["sites"][0]["broken"][0]
+    graph.delete_bond(a, b)
+    with pytest.raises(ValueError, match="Missing RMA bond"):
+        reactions_from_route_cgr(graph)
+
+
+def test_reconciled_grouped_export_preserves_pyrrole_hydrogen():
+    target = mol_from_smiles("Cc1ccc(CCc2ccc(Cc3ccc[nH]3)o2)o1", clean2d=False)
+    (opened,), history = auto(target)[-1]
+    step = Step(Reaction([opened], [target], meta={"rma": history}), target)
+    data = Route(steps=(step,)).to_json(reconcile_atom_mapping=True)
+    restored = Route.from_json(data)
+    assert restored.target == target
+    assert_history(restored.steps[0].reaction, count=2)
+
+
+def test_remapping_mixed_route_keeps_rma_out_of_stereo_snapshots():
+    middle = linear(2)
+    (opened,), history = auto(middle)[-1]
+    grouped = Reaction([opened], [middle], meta={"rma": history})
+    chiral = smiles("[CH3:140][C@H:141]([F:142])[OH:143]")
+    product = smiles("[CH3:140][C@@H:141]([F:142])[OH:143]")
+    reaction = Reaction([middle, chiral], [product])
+    graph = build_route_cgr({0: {0: grouped, 1: reaction}}, 0).cgr
+    shifted = graph.copy()
+    shifted.remap({n: n + 200 for n in graph})
+    restored = reactions_from_route_cgr(shifted)
+    assert_history(restored[0], count=2)
+    assert restored[1].products[0] == product
+    assert set(shifted.route_rma_steps) == {0}
+    assert all(
+        "rma" not in entry["metadata"] for entry in shifted.route_stereo_steps.values()
+    )
+    assert_history(reactions_from_route_cgr(graph)[0], count=2)
+
+
+def test_mapped_reader_rebases_site_history():
+    target = linear()
+    target.remap({n: n + 500 for n in target})
+    tree = tree_for(target, "auto")
+    tree._expand_node(1)
+    winner = next(i for i in tree.children[1] if tree.nodes[i].rma)
+    route = Route.from_tree(tree, winner)
+    restored, _ = read_stereo_route(route.to_json())
+    assert_history(restored.steps[0].reaction)
+
+
+def test_grouped_step_reconciles_reused_oxygen_id():
+    # A later step uses one of the local oxygen IDs for chlorine.
+    middle = linear(2)
+    (opened,), history = auto(middle)[-1]
+    chlorine = min(set(opened) - set(middle))
+    target = middle.copy()
+    target.add_atom("Cl", n=chlorine)
+    methyl = next(n for n, a in middle.atoms() if a.implicit_hydrogens == 3)
+    target.add_bond(methyl, chlorine, 1)
+    target.fix_structure()
+    route = Route(
+        steps=(
+            Step(Reaction([opened], [middle], meta={"rma": history}), middle),
+            Step(Reaction([middle, smiles(f"[ClH:{chlorine}]")], [target]), target),
+        )
+    )
+    restored = Route.from_json(route.to_json(reconcile_atom_mapping=True))
+    assert_history(restored.steps[0].reaction, count=2)
+    assert_history(route.steps[0].reaction, count=2)
 
 
 def test_two_symmetric_grouped_branches_keep_separate_maps():

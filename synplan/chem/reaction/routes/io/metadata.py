@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
+from synplan.chem.reaction.site_history import remap_rma
 
-def restore_reaction_metadata(reaction, metadata: Any) -> None:
+
+def restore_reaction_metadata(reaction, metadata: Any, *, mapping=None) -> None:
     """Put a file's metadata back on a reaction.
 
     ``chython`` exposes ``meta`` as a lazily built dict with no setter, so this
@@ -15,4 +18,10 @@ def restore_reaction_metadata(reaction, metadata: Any) -> None:
     """
 
     if isinstance(metadata, Mapping):
+        if mapping is not None:
+            metadata = deepcopy(metadata)
+            if "rma" in metadata:
+                metadata["rma"] = remap_rma(metadata["rma"], mapping)
+        elif "rma" in metadata:
+            metadata = {**metadata, "rma": deepcopy(metadata["rma"])}
         reaction.meta.update(metadata)

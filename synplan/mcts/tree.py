@@ -4,6 +4,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field, fields
 from hashlib import sha256
 from itertools import pairwise
@@ -20,9 +21,10 @@ from synplan.chem.building_blocks import (
 )
 from synplan.chem.precursor import Precursor
 from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
-from synplan.chem.reaction.multiapplication import apply_auto_rule, remap_rma
+from synplan.chem.reaction.multiapplication import apply_auto_rule
 from synplan.chem.reaction.routes.route import Route
 from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
+from synplan.chem.reaction.site_history import RMAHistory, remap_rma
 from synplan.chem.stereo import (
     StereoObligations,
     UnresolvedStereo,
@@ -650,7 +652,7 @@ class Tree:
         products,
         candidate: _RuleCandidate,
         *,
-        rma: dict | None = None,
+        rma: RMAHistory | None = None,
     ) -> bool:
         """Add a child node if the generated products form a new valid state."""
 
@@ -1246,7 +1248,11 @@ class Tree:
                 [x.molecule for x in after.new_precursors],
                 [before.curr_precursor.molecule],
                 meta={
-                    **({"rma": after.rma} if getattr(after, "rma", None) else {}),
+                    **(
+                        {"rma": deepcopy(after.rma)}
+                        if getattr(after, "rma", None)
+                        else {}
+                    ),
                     "stereo_events": list(after.stereo_events),
                     "stereo_obligations": list(after.stereo_obligations.local)
                     if after.stereo_obligations is not before.stereo_obligations

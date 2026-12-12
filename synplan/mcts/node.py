@@ -1,5 +1,6 @@
 """Module containing a class Node in the tree search."""
 
+from synplan.chem.reaction.site_history import RMAHistory
 from synplan.chem.stereo import StereoObligations
 
 
@@ -30,7 +31,7 @@ class Node:
         stereo_evidence: tuple = (),
         stereo_history: str = "",
         forward_prediction: dict | None = None,
-        rma: dict | None = None,
+        rma: RMAHistory | None = None,
     ) -> None:
         """Initialize the Node object.
 

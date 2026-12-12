@@ -8,6 +8,7 @@ from chython.exceptions import InvalidAromaticRing
 
 from synplan.chem.mapping import MappingBudgetExceeded, mapping_budget
 from synplan.chem.reaction.reactor import CanonicalRetroReactor, apply_reaction_rule
+from synplan.chem.reaction.site_history import RMAHistory, SiteEdits
 from synplan.chem.stereo import has_stereo, has_stereo_groups
 
 
@@ -35,25 +36,9 @@ def _candidate(molecule, rule) -> bool:
     )
 
 
-def remap_rma(history: dict, mapping: dict[int, int]) -> dict:
-    """Translate the two endpoints of each retro edit without changing bond orders."""
-
-    def translate(bond):
-        a, b, *orders = bond
-        return [*sorted((mapping.get(a, a), mapping.get(b, b))), *orders]
-
-    return {
-        "applications": history["applications"],
-        "sites": [
-            {key: [translate(bond) for bond in bonds] for key, bonds in site.items()}
-            for site in history["sites"]
-        ],
-    }
-
-
 def _opening(
     before: MoleculeContainer, after: MoleculeContainer
-) -> tuple[frozenset[int], dict] | None:
+) -> tuple[frozenset[int], SiteEdits] | None:
     """Return original center atoms and the mapped bond edits for one opening."""
     if after.connected_components_count != 1 or not set(before).issubset(after):
         return None
@@ -82,7 +67,7 @@ def _opening(
     ):
         return None
     modified = sorted(k for k in old.keys() & new.keys() if int(old[k]) != int(new[k]))
-    edits = {
+    edits: SiteEdits = {
         "broken": [[*edge, int(old[edge])]],
         "formed": [[*k, int(new[k])] for k in added],
         "modified": [[*k, int(old[k]), int(new[k])] for k in modified],
@@ -149,7 +134,7 @@ def apply_auto_rule(
     limit: int,
     max_mapping_work: int,
     diagnostics: list[dict],
-) -> Iterator[tuple[list[MoleculeContainer], dict | None]]:
+) -> Iterator[tuple[list[MoleculeContainer], RMAHistory | None]]:
     """Yield (precursors, optional history) for one priority rule on one parent.
 
     Chython normally merges identical reactions before yielding them. A symmetric
