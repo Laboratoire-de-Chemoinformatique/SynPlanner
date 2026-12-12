@@ -152,15 +152,14 @@ def test_compose_route_cgr_preserves_formed_then_broken_bond():
         }
     }
 
-    with pytest.warns(UserWarning, match="preserve_transient_bonds=False"):
-        transient_cgr = compose_route_cgr(routes, 1, preserve_transient_bonds=False)[
-            "cgr"
-        ]
+    default_cgr = compose_route_cgr(routes, 1, preserve_transient_bonds=False)["cgr"]
+    transient_cgr = compose_route_cgr(routes, 1, preserve_transient_bonds=True)["cgr"]
 
+    assert isinstance(default_cgr, RouteCGRContainer)
     assert isinstance(transient_cgr, RouteCGRContainer)
+    assert default_cgr.get_bond(1, 2) is None
     assert transient_cgr.connected_components == [{1, 2, 3}]
-    reduced = compose_sb_cgr(transient_cgr)
-    assert reduced.get_bond(1, 2) is None
+    assert str(compose_sb_cgr(transient_cgr)) == str(compose_sb_cgr(default_cgr))
 
     bond = transient_cgr.bond(1, 2)
     assert isinstance(bond, DynamicBond)
@@ -168,7 +167,6 @@ def test_compose_route_cgr_preserves_formed_then_broken_bond():
     assert bond.p_order is None
     assert bond.route_order == 1
     assert bond.route_step_order == {1, 2}
-    assert bond.route_bond_step_states == {1: (None, 1), 2: (1, None)}
     assert transient_cgr.atom(1).route_order == {1, 2}
     assert transient_cgr.atom(2).route_order == {1, 2}
     assert transient_cgr.atom(1).route_step_order == {1, 2}

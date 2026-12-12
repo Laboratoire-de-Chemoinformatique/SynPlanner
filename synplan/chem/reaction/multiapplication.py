@@ -1,4 +1,9 @@
-"""Conservative multi-site retrosynthesis for curated ring-opening rules."""
+"""Group independent ring openings into one retrosynthetic search step.
+
+The oligomer example's rule C opens a furan by breaking a C–O bond. A C–C
+cut in a macrocycle can also leave one connected molecule, but it changes
+the carbon skeleton. Each such cut remains a separate search choice.
+"""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -17,7 +22,7 @@ def _bonds(graph):
 
 
 def _candidate(molecule, rule) -> bool:
-    """Cheap template screen. Verify connectivity on the actual molecules too."""
+    """Screen one-to-one templates for a possible carbon–heteroatom cleavage."""
     template = rule.single_template if isinstance(rule, CanonicalRetroReactor) else None
     if template is None:
         return False
@@ -39,7 +44,12 @@ def _candidate(molecule, rule) -> bool:
 def _opening(
     before: MoleculeContainer, after: MoleculeContainer
 ) -> tuple[frozenset[int], SiteEdits] | None:
-    """Return original center atoms and the mapped bond edits for one opening."""
+    """Return the reaction center and mapped edits for a valid opening, else None.
+
+    Opening one ring removes one independent cycle and preserves C–C
+    connectivity. Bond orders can change as the ring loses aromaticity.
+    Only original atoms on edited bonds belong to the center.
+    """
     if after.connected_components_count != 1 or not set(before).issubset(after):
         return None
     if has_stereo(after) or has_stereo_groups(after):
@@ -90,13 +100,23 @@ def _opening(
 
 @dataclass
 class _Site:
+    """One physical site, identified by its edited atoms on the parent.
+
+    Multiple SMARTS mappings can describe the same center. Keep one mapping
+    for replay and compare product SMILES to detect competing orientations.
+    """
+
     mapping: dict[int, int]
     center: frozenset[int]
     outcome: str
 
 
 def _combine(molecule, rule, sites):
-    """Replay only the original sites, checking the same match is still valid."""
+    """Replay the original matches in order and collect each site's bond edits.
+
+    An opening can invalidate another match or expose a new one. Recheck the
+    remaining matches and leave newly exposed sites for a later search step.
+    """
     history = []
     current = molecule
     for site in sites:
@@ -112,6 +132,11 @@ def _combine(molecule, rule, sites):
 
 
 def _grouped(molecule, rule, sites):
+    """Require disjoint centers and the same product in both traversal orders.
+
+    Even when the edits share no atoms, one can change another site's
+    SMARTS context.
+    """
     if len(sites) < 2:
         return None
     occupied = set()
@@ -135,11 +160,18 @@ def apply_auto_rule(
     max_mapping_work: int,
     diagnostics: list[dict],
 ) -> Iterator[tuple[list[MoleculeContainer], RMAHistory | None]]:
-    """Yield (precursors, optional history) for one priority rule on one parent.
+    """Yield (precursors, history) pairs for one priority rule on one parent.
 
-    Chython normally merges identical reactions before yielding them. A symmetric
-    molecule can have several physical sites with the same single-site product,
-    so retain their mappings separately until the grouped product has been built.
+    Single applications have no history. At most one grouped outcome carries
+    the mapped edits for all original sites in retrosynthetic application order.
+
+    For example, three furans in a symmetric linear oligomer can give six
+    mappings of rule C and two distinct single-site products. Retain all
+    three centers to generate the fully opened precursor.
+
+    Ineligible rules use ordinary single applications. If grouping fails,
+    keep the valid singles found so far. Discovery and replay share the
+    mapping budget. Exhaustion is recorded in ``diagnostics``.
     """
     if not _candidate(molecule, rule):
         for products in apply_reaction_rule(
@@ -192,7 +224,11 @@ def apply_auto_rule(
 
 
 def _select_outcomes(singles, grouped, limit):
-    """Reserve one slot for a distinct, verified all-sites outcome."""
+    """Yield distinct singles up to the limit, reserving room for a new group.
+
+    A limit of one disables grouping. Otherwise a verified all-sites product
+    takes the last slot only if it differs from the retained singles.
+    """
     if grouped is not None and str(grouped[0]) in singles:
         grouped = None
     # Preserve the normal enumeration order unless the cap would discard a

@@ -1,5 +1,4 @@
 import logging
-import warnings
 from copy import deepcopy
 from typing import TYPE_CHECKING
 
@@ -145,13 +144,14 @@ def _apply_route_orders(
     atom_route_step_orders,
     atom_step_states,
     bond_step_states,
+    preserve_transient_bonds,
 ):
-    # A bond absent at both endpoints can still carry intermediate step states.
-    for atom1, atom2 in sorted(
-        set(bond_step_states) - {bond_key(a1, a2) for a1, a2, _ in cgr.bonds()}
-    ):
-        if cgr.has_atom(atom1) and cgr.has_atom(atom2):
-            cgr.add_bond(atom1, atom2, transient_bond())
+    if preserve_transient_bonds:
+        for atom1, atom2 in sorted(
+            set(bond_step_states) - {bond_key(a1, a2) for a1, a2, _ in cgr.bonds()}
+        ):
+            if cgr.has_atom(atom1) and cgr.has_atom(atom2):
+                cgr.add_bond(atom1, atom2, transient_bond())
 
     for atom1, atom2, bond in list(cgr.bonds()):
         key = bond_key(atom1, atom2)
@@ -459,8 +459,14 @@ def process_target_blocks(
     return list(target_block)
 
 
-def _compose_cgrs(curr_cgr: CGRContainer, accum_cgr: CGRContainer):
+def _compose_cgrs(
+    curr_cgr: CGRContainer,
+    accum_cgr: CGRContainer,
+    preserve_transient_bonds: bool,
+):
     composed_cgr = curr_cgr.compose(accum_cgr)
+    if not preserve_transient_bonds:
+        return composed_cgr
 
     for atom1, atom2, bond in curr_cgr.bonds():
         next_bond = accum_cgr.get_bond(atom1, atom2)
@@ -582,7 +588,7 @@ class _Fold:
                 else ReactionContainer.from_cgr(cgr)
             )
 
-    def finish(self) -> dict:
+    def finish(self, preserve_transient_bonds: bool) -> dict:
         """Stamp the accumulated labels onto the composed CGR and hand it over."""
 
         _apply_route_orders(
@@ -593,6 +599,7 @@ class _Fold:
             self.atom_step_orders,
             self.atom_states,
             self.bond_states,
+            preserve_transient_bonds,
         )
         result = {"cgr": enable_route_cgr_container(self.accum)}
         self.accum.__dict__.pop("_stereo_source", None)
@@ -608,6 +615,7 @@ class _Fold:
 def _compose_route_cgr_legacy(
     tree_or_routes,
     route_id,
+    preserve_transient_bonds=True,
     return_reactions_dict=False,
 ):
     """
@@ -619,6 +627,11 @@ def _compose_route_cgr_legacy(
         or dict mapping route_id -> {step_id: ReactionContainer}
     route_id : int
         the route index (in the Tree’s winning_nodes, or the dict’s keys)
+    preserve_transient_bonds : bool
+        If True, preserve transient route bonds that are formed in an earlier
+        step and broken in a later step as DynamicBond(None, None). The default
+        is True because RouteCGR hashing and comparison include transient route
+        history by default.
     return_reactions_dict : bool
         If True, also return a debug/compatibility ``reactions_dict``. The
         default keeps composition fast; use ``routes_dict_from_route_cgrs`` to
@@ -688,9 +701,9 @@ def _compose_route_cgr_legacy(
                 idx, fold.cgrs[idx], fold.accum, fold.max_num
             )
             fold.label(idx, curr_cgr)
-            fold.accum = _compose_cgrs(curr_cgr, fold.accum)
+            fold.accum = _compose_cgrs(curr_cgr, fold.accum, preserve_transient_bonds)
             fold.keep(idx, curr_cgr)
-        return fold.finish()
+        return fold.finish(preserve_transient_bonds)
 
     # ----------- tree-based route ------------
     tree = tree_or_routes
@@ -764,10 +777,10 @@ def _compose_route_cgr_legacy(
             update_react_remaps_for_conflicts(react_dict, reaction, conflict_mapping)
             fold.label(step, curr_cgr)
             fold.keep(step, curr_cgr)
-            accum_cgr = _compose_cgrs(curr_cgr, accum_cgr)
+            accum_cgr = _compose_cgrs(curr_cgr, accum_cgr, preserve_transient_bonds)
 
         fold.accum = accum_cgr
-        return fold.finish()
+        return fold.finish(preserve_transient_bonds)
 
     except (ValueError, KeyError, IndexError) as e:
         logger.warning("Error processing route %s: %s", route_id, e)
@@ -781,17 +794,12 @@ def build_route_cgr(
     *,
     include_reactions: bool = False,
 ) -> RouteCGRBuildResult:
-    """Build a RouteCGR with all transient bonds and report composition failures."""
+    """Build a RouteCGR and report recoverable composition failures explicitly."""
 
-    if not preserve_transient_bonds:
-        warnings.warn(
-            "preserve_transient_bonds=False is ignored. RouteCGR always retains "
-            "transient bonds for reaction reconstruction.",
-            stacklevel=2,
-        )
     result = _compose_route_cgr_legacy(
         tree_or_routes,
         route_id,
+        preserve_transient_bonds=preserve_transient_bonds,
         return_reactions_dict=include_reactions,
     )
     if result is None:
@@ -842,7 +850,7 @@ def compose_all_route_cgrs(
         if None, do *all* winning nodes (or all keys of the dict);
         otherwise only that specific route.
     preserve_transient_bonds : bool
-        Retained for compatibility. Passing False warns and preserves the bonds.
+        Forwarded to ``compose_route_cgr``. The default is True.
 
     Returns
     -------
@@ -943,8 +951,8 @@ def extract_reactions(
     route_id : hashable, optional
         If provided, only extract reactions for this specific route/route.
     preserve_transient_bonds : bool
-        Retained for compatibility. When reconciling atom maps, passing False
-        warns and preserves the bonds.
+        Forwarded to ``compose_route_cgr`` (only used when
+        ``reconcile_atom_mapping=True``). The default is True.
     reconcile_atom_mapping : bool
         If False (default), use the fast ``tree.synthesis_route`` path with
         per-step-local atom numbering. If True, use ``compose_route_cgr`` to

@@ -351,11 +351,13 @@ def test_grouped_step_reconstructs_when_a_furan_is_reopened():
     grouped = Reaction([opened], [middle], meta={"rma": history})
     later = Reaction([middle], [reopened])
     route = Route(steps=(Step(grouped, middle), Step(later, reopened)))
-    with pytest.warns(UserWarning, match="preserve_transient_bonds=False"):
-        graph = route.route_cgr(preserve_transient_bonds=False)
-    restored = reactions_from_route_cgr(graph)
+    restored = reactions_from_route_cgr(route.route_cgr())
     assert_history(restored[0], count=2)
     assert restored[1].products[0] == reopened
+
+    # A reduced graph no longer contains the bond made by the grouped step.
+    with pytest.raises(ValueError, match="Missing RMA bond"):
+        reactions_from_route_cgr(route.route_cgr(preserve_transient_bonds=False))
 
 
 def test_reconciled_grouped_export_preserves_pyrrole_hydrogen():

@@ -1,10 +1,7 @@
 import pytest
 from chython import smiles
 
-from synplan.chem.reaction.routes.representation import (
-    compose_route_cgr,
-    remove_transient_bonds,
-)
+from synplan.chem.reaction.routes.representation import compose_route_cgr
 from synplan.chem.reaction.routes.representation.hash import (
     HASH_SCHEMA,
     compare_route_cgr_dicts,
@@ -68,10 +65,16 @@ def test_route_cgr_hash_ignores_atom_map_numbering():
 
 
 def test_route_cgr_hash_includes_transient_bonds():
-    full = _transient_route_cgr()
-    reduced = remove_transient_bonds(full.copy())
+    routes = {
+        1: {
+            0: smiles("[CH3:1].[CH3:2][Cl:3]>>[CH3:1][CH3:2].[ClH:3]"),
+            1: smiles("[CH3:1][CH3:2]>>[CH4:1]"),
+        }
+    }
+    default_cgr = compose_route_cgr(routes, 1, preserve_transient_bonds=False)["cgr"]
+    transient_cgr = compose_route_cgr(routes, 1, preserve_transient_bonds=True)["cgr"]
 
-    assert route_cgr_hash(reduced) != route_cgr_hash(full)
+    assert route_cgr_hash(default_cgr) != route_cgr_hash(transient_cgr)
 
 
 def _bonds(route_cgr):

@@ -76,33 +76,25 @@ priority semantics section above.
 Iterated application
 --------------------
 
-Set ``priority_rule_multiapplication`` under ``tree`` in a planning YAML file
-or pass the same value to ``TreeConfig`` in Python. This setting applies to
-all curated priority sets. Learned-policy rules are unaffected.
+Setting ``TreeConfig.priority_rule_multiapplication=True`` calls
+``apply_reaction_rule(multirule=True, rm_dup=True)`` and repeatedly
+applies the same rule to its own product set until no new tuple is
+produced. The flag fires for *every* priority source in the mapping,
+not for the policy.
 
-* ``false`` (default) generates one application per outcome. Different sites
-  can give different outcomes.
-* ``true`` repeatedly applies the rule to its own products until no new
-  precursor set is found. This is the existing breadth-first behavior of
-  ``apply_reaction_rule(multirule=True, rm_dup=True)``. Use it for unrestricted
-  transformations such as stripping multiple protecting groups.
-* ``auto`` adds at most one combined outcome to the single-site outcomes.
-  Only independent ring openings in retrosynthetic searches can be grouped.
-  In a forward search this setting uses single applications.
+The intended use is bulk transformations such as stripping every
+Boc/Cbz/etc. protective group from a fully protected substrate in one
+expansion step.
 
-For example, use the following configuration with the existing
-``--priority_rules`` CSV or TSV file.
-
-.. code-block:: yaml
-
-    tree:
-      use_priority: true
-      priority_rule_multiapplication: auto
-      max_reaction_outcomes: 5
-    node_expansion: {}
+The default (``False``) applies a rule once per outcome.
 
 Automatic ring openings
 ~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``priority_rule_multiapplication: auto`` under ``tree`` in the planning YAML
+or pass ``priority_rule_multiapplication="auto"`` to ``TreeConfig``. In
+retrosynthesis, this adds at most one combined outcome to the single-site
+outcomes. Forward searches use single applications.
 
 The planner checks the mapped template and the actual transformation.
 An opening must break one ring carbon–heteroatom bond, remove one independent
