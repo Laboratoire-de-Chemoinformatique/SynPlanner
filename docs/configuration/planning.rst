@@ -88,6 +88,8 @@ the ``nmcs_*`` / ``lnmcs_ratio`` keys go under ``tree:``, and the optional
     tree:max_tree_size                       The maximum number of nodes that can be created in the search tree
     tree:max_time                            The maximum time (in seconds) for the tree search execution
     tree:max_depth                           The maximum depth of the tree, controlling how far the search can go from the root node
+    tree:max_reaction_outcomes               Maximum outcomes per rule application (default 5). For candidate ring openings in ``auto``, this limits distinct single-site and grouped outcomes together. A limit of one keeps a single-site outcome.
+    tree:max_mapping_work                    Maximum matching work per rule application (default 100000). Automatic site discovery and verification share this budget.
     tree:ucb_type                            The type of Upper Confidence Bound (UCB) used in the tree search. Options include "puct" (predictive UCB), "uct" (standard UCB), and "value" (the initial node value)
     tree:backprop_type                       The backpropagation method used during the tree search. Options are "muzero" (model-based approach) and "cumulative" (cumulative reward approach)
     tree:search_strategy                     The strategy for navigating the tree. Options are "expansion_first" (prioritizing the expansion of new nodes) and "evaluation_first" (prioritizing the evaluation of existing nodes)
@@ -100,7 +102,7 @@ the ``nmcs_*`` / ``lnmcs_ratio`` keys go under ``tree:``, and the optional
     tree:nmcs_playout_mode                   Playout mode for NMCS base-level rollouts. Options are "greedy" (best value), "random", or "policy" (best policy probability). Defaults to "greedy"
     tree:lnmcs_ratio                         Pruning percentile for LazyNMCS algorithm. Only candidates scoring above this percentile threshold are explored. Value in range [0.0, 1.0]. Defaults to 0.2
     tree:use_priority                        Try curated rules ahead of the policy on every expansion. In Python, supply ``Tree(priority_rules=...)`` and enable this setting. On the CLI, ``--priority_rules FILE`` enables it when omitted.
-    tree:priority_rule_multiapplication      Apply each priority rule to its product set until no new tuple is produced (BFS to fixpoint), instead of stopping at the first match. Affects priority rules only, not the policy. Defaults to False
+    tree:priority_rule_multiapplication      ``false`` (default) applies a priority rule once per outcome. ``true`` repeats it to a fixed point. In retrosynthesis, ``auto`` also offers one combined outcome for independent, skeleton-preserving ring openings. See :ref:`priority_rules`.
     tree:evaluation_agg                      The way the evaluation scores are aggregated. Options are "max" (using the maximum score) and "average" (using the average score)
     tree:c_ucb                               The exploration-exploitation balance coefficient of the Upper Confidence Bound. Defaults to 0.1
     tree:beam_width                          Number of nodes expanded per step by ``algorithm: beam``. Ignored by every other algorithm. Defaults to 10

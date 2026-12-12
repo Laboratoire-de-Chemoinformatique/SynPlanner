@@ -13,9 +13,8 @@ use cases:
 - A small in-house ring-formation library you trust more than the policy on
   a specific scaffold class.
 
-Priority rules sit *outside* the policy network: they bypass policy
-ranking, enter sibling selection with a strong UCB prior, and are tracked
-under their own counters in :class:`~synplan.mcts.tree.TreeStats`.
+Priority rules bypass policy ranking and have their own counters in
+:class:`~synplan.mcts.tree.TreeStats`.
 
 Passing priority rules to ``Tree``
 ----------------------------------
@@ -65,26 +64,75 @@ relation
    \mathrm{scaled\_prob} = \mathrm{prob} \times n_{\text{qualifying fragments}}
 
 so a 4-fragment priority disconnect (e.g. an Ugi 4CR-style template that
-produces four valid precursor fragments) enters UCB with prior 4. This
-is intentional: curated multi-fragment disconnects are designed to
-dominate sibling selection over single-fragment policy children.
+produces four valid precursor fragments) has a prior of 4. PUCT uses
+this prior in its exploration term. Plain UCT ignores the prior.
 
-If you observe ``Node.prob`` values larger than 1.0, this is expected
-behaviour when a priority set introduces non-policy rules; see the
-priority semantics section above.
+The UCT selector first finds the highest score under the configured
+``ucb_type``. On an exact tie it prefers children from any registered
+priority set, then the smallest child ID. A higher-scoring policy child
+always wins during score-based selection. Random exploration with
+``epsilon`` bypasses this tie-break.
 
 Iterated application
 --------------------
 
-``TreeConfig.priority_rule_multiapplication`` (alias kwarg
-``apply_reaction_rule(multirule=True, rm_dup=True)``) repeatedly
-applies the same rule to its own product set until no new tuple is
-produced. The flag fires for *every* priority source in the mapping,
-not for the policy.
+Set ``priority_rule_multiapplication`` under ``tree`` in a planning YAML file
+or pass the same value to ``TreeConfig`` in Python. This setting applies to
+all curated priority sets. Learned-policy rules are unaffected.
 
-The intended use is bulk transformations such as stripping every
-Boc/Cbz/etc. protective group from a fully protected substrate in one
-expansion step.
+* ``false`` (default) generates one application per outcome. Different sites
+  can give different outcomes.
+* ``true`` repeatedly applies the rule to its own products until no new
+  precursor set is found. This is the existing breadth-first behavior of
+  ``apply_reaction_rule(multirule=True, rm_dup=True)``. Use it for unrestricted
+  transformations such as stripping multiple protecting groups.
+* ``auto`` adds at most one combined outcome to the single-site outcomes.
+  Only independent ring openings in retrosynthetic searches can be grouped.
+  In a forward search this setting uses single applications.
+
+For example, use the following configuration with the existing
+``--priority_rules`` CSV or TSV file.
+
+.. code-block:: yaml
+
+    tree:
+      use_priority: true
+      priority_rule_multiapplication: auto
+      max_reaction_outcomes: 5
+    node_expansion: {}
+
+Automatic ring openings
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The planner checks the mapped template and the actual transformation.
+An opening must break one ring carbon–heteroatom bond, remove one independent
+cycle and yield one connected precursor. It must retain the original atoms,
+their elements, isotopes, charges and radical states, and preserve carbon–carbon
+connectivity. Bond orders may change. A carbon–carbon cut in a macrocycle
+remains an individual choice even when it leaves a single molecule.
+
+The planner identifies sites on the original molecule before merging identical
+structures. Two orientations of the same ring can describe one site. Sites can
+share unchanged SMARTS context, but their edited atoms must be disjoint.
+The same matches must remain valid in both traversal orders and give the
+same final structure. A newly exposed site is available at a later expansion.
+In particular, three independent furan openings can yield two distinct
+single-site precursors by symmetry and one fully opened precursor. Partial
+combinations remain reachable through successive search steps.
+
+For candidate openings, ``max_reaction_outcomes`` limits distinct outcomes per
+parent and rule. A limit of one keeps a single-site outcome. Larger limits
+reserve one slot for a valid combined outcome. The matcher shares
+``max_mapping_work`` across discovery and verification. An interrupted match,
+overlapping centers, competing orientations or explicit stereochemistry on
+the molecule or rule leave only the valid single-site outcomes.
+
+Each combined opening occupies one search step. Its reaction metadata
+``meta.rma`` contains ``applications`` and a list of ``sites`` in application
+order. In the retrosynthetic direction, each site records ``broken`` and
+``formed`` bonds as ``[atom_map_1, atom_map_2, order]`` and ``modified`` bonds as
+``[atom_map_1, atom_map_2, old_order, new_order]``. Grouping represents a search
+choice and does not establish that the chemistry can be performed in one pot.
 
 SMARTS dialect note
 -------------------
