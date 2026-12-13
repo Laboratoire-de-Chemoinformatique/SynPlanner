@@ -19,7 +19,7 @@ from synplan.chem.building_blocks import (
     SQLiteBuildingBlockCatalogue,
 )
 from synplan.chem.precursor import Precursor
-from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
+from synplan.chem.reaction import CanonicalRetroReactor, Reaction
 from synplan.chem.reaction.routes.route import Route
 from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
 from synplan.chem.stereo import (
@@ -33,8 +33,10 @@ from synplan.chem.stereo import (
 from synplan.mcts.config import TreeConfig
 from synplan.mcts.continuation import ContinuationIndex
 from synplan.mcts.evaluation import EvaluationStrategy
+from synplan.mcts.expansion import ExpansionContext as _ExpansionContext
+from synplan.mcts.expansion import record_query_diagnostics, replay_continuations
 from synplan.mcts.node import Node
-from synplan.mcts.outcome_cache import OwnedProducts, RuleOutcomeCache, copy_molecule
+from synplan.mcts.outcome_cache import OwnedProducts, RuleOutcomeCache
 from synplan.mcts.policy import Policy, PriorityPolicy
 
 from .algorithm import (
@@ -118,16 +120,6 @@ class TreeStats:
                 f"Use tree.stats.{key} instead of tree.stats[{key!r}]."
             )
         raise KeyError(key)
-
-
-@dataclass(slots=True)
-class _ExpansionContext:
-    """State shared by all candidate rules during one node expansion."""
-
-    node_id: int
-    parent: Node
-    previous_precursors: list[Precursor]
-    seen_products: set
 
 
 @dataclass(frozen=True, slots=True)
@@ -553,7 +545,6 @@ class Tree:
         curr_node = self.nodes[node_id]
         if curr_node.is_terminal():
             return
-        prev_precursor = curr_node.curr_precursor.prev_precursors
 
         self._expanded_molecule_keys.add(str(curr_node.curr_precursor.molecule))
         self._expanded_state_keys.add(
@@ -566,43 +557,20 @@ class Tree:
             if self._continuations is not None
             else set()
         )
-        context = _ExpansionContext(
-            node_id=node_id,
-            parent=curr_node,
-            previous_precursors=prev_precursor,
-            seen_products=tmp_products,
-        )
+        context = _ExpansionContext.for_node(self, node_id, tmp_products)
         expanded = bool(tmp_products)
-        molecule_key = (
-            self._outcome_cache.molecule_key(curr_node.curr_precursor.molecule)
-            if self._outcome_cache is not None and self._outcome_cache.enabled
-            else None
-        )
         for candidate in self._iter_rules(curr_node):
             if self._continuations is not None and self._sharing_limit_reached():
                 break
             if self.forward_assessor is not None and self.time_limit_reached():
                 break
             self._increment_rule_stats(candidate.rule_source, tried=1)
-            rule_produced = False
-            diagnostics = []
-            for products, count in self._rule_outcomes(
-                curr_node, candidate, diagnostics, molecule_key
-            ):
-                if self._continuations is not None and self._sharing_limit_reached():
-                    break
-                if self._add_child_if_new(
-                    context, products, candidate, rma_applications=count
-                ):
-                    rule_produced = True
-                    expanded = True
-            self._record_rule_diagnostics(node_id, candidate, diagnostics)
-
-            if rule_produced:
+            if context.apply(self, candidate):
+                expanded = True
                 self._increment_rule_stats(candidate.rule_source, succeeded=1)
 
         # update statistics
-        self._record_query_diagnostics(node_id)
+        record_query_diagnostics(self, node_id)
         self.stats.expansion_calls += 1
         if expanded:
             self.stats.expansion_successes += 1
@@ -615,144 +583,11 @@ class Tree:
             self.stop_reason = self.stop_reason or "exhausted"
             raise StopIteration("\nThe target molecule was not expanded.")
 
-    def _rule_outcomes(self, node, candidate, diagnostics, molecule_key):
-        """Run or replay the chemistry before the occurrence-specific checks."""
-        mode = (
-            candidate.rule_source != POLICY_SOURCE_NAME
-            and self.config.priority_rule_multiapplication
-        )
-        if mode == "auto" and self.config.direction != "retro":
-            mode = False
-        options = dict(
-            top_reactions_num=self.config.max_reaction_outcomes,
-            multirule=mode,
-            rm_dup=mode is True,
-            max_mapping_work=self.config.max_mapping_work,
-            diagnostics=diagnostics,
-        )
-        molecule = node.curr_precursor.molecule
-        if self._outcome_cache is None:
-            self.stats.tree_rule_applications += 1
-            yield from apply_reaction_rule(
-                molecule, candidate.rule, with_counts=True, **options
-            )
-            return
-        try:
-            yield from self._outcome_cache.apply(
-                molecule,
-                candidate.rule,
-                molecule_key=molecule_key,
-                apply_rule=apply_reaction_rule,
-                **options,
-            )
-        finally:
-            self.stats.tree_rule_applications = self._outcome_cache.reactor_calls
-            self.stats.rule_outcome_cache_hits = self._outcome_cache.hits
-
     def _sharing_limit_reached(self):
         return len(self.nodes) >= self.config.max_tree_size or self.time_limit_reached()
 
-    def _record_rule_diagnostics(self, node_id, candidate, diagnostics):
-        for diagnostic in diagnostics:
-            self.stereo_diagnostics.append(
-                {
-                    "node": node_id,
-                    "rule_key": self._make_rule_key(
-                        candidate.rule_source, candidate.rule_id
-                    ),
-                    **diagnostic,
-                }
-            )
-            self.stats.stereo_incomplete_assessments += 1
-
-    def _record_query_diagnostics(self, node_id):
-        molecule = self.nodes[node_id].curr_precursor.molecule
-        for diagnostic in molecule.meta.pop("query_assessment_diagnostics", ()):
-            self.stereo_diagnostics.append({"node": node_id, **diagnostic})
-            self.stats.stereo_incomplete_assessments += 1
-
-    # Limit FIFO jobs examined per UCT selection, including stale jobs. This
-    # bounds the extra search work even when many occurrences can reuse a move.
-    _REPLAY_JOBS_PER_SELECTION = 10
-
     def _replay_continuations(self):
-        """Materialize checked local steps, carrying unfinished jobs to the next selection."""
-        index = self._continuations
-        for _ in range(self._REPLAY_JOBS_PER_SELECTION):
-            if not index.pending or self._sharing_limit_reached():
-                break
-            if self.stop_at_first and self.found_a_route:
-                break
-            job = index.pop()
-            if job is None:
-                continue
-            node_id, outcome = job
-            node = self.nodes[node_id]
-            self.stats.continuation_replay_attempts += 1
-            try:
-                accepted = index.fits(
-                    node, outcome, node_id=node_id
-                ) and self._replay_step(node_id, outcome)
-            finally:
-                self._record_query_diagnostics(node_id)
-            if accepted:
-                self.stats.continuation_replay_successes += 1
-            else:
-                self.stats.continuation_replay_rejections += 1
-
-    def _replay_step(self, node_id, outcome):
-        node = self.nodes[node_id]
-        # A custom policy can depend on the occurrence. Its own ranking and rule
-        # admission still govern the candidate, even with a proof from another path.
-        candidates = []
-        for candidate in self._iter_rules(node):
-            candidates.append(candidate)
-            if (candidate.rule_source, candidate.rule_id) == (
-                outcome.rule_source,
-                outcome.rule_id,
-            ):
-                break
-        else:
-            return False
-        context = _ExpansionContext(
-            node_id,
-            node,
-            node.curr_precursor.prev_precursors,
-            self._continuations.replayed_products.setdefault(node_id, set()),
-        )
-        key = (
-            self._outcome_cache.molecule_key(node.curr_precursor.molecule)
-            if self._outcome_cache.enabled
-            else None
-        )
-        # A higher-ranked rule can produce the same multiset. The first
-        # locally accepted outcome owns that child, just as in full expansion.
-        for candidate in candidates:
-            if self._sharing_limit_reached():
-                return False
-            diagnostics = []
-            accepted = False
-            for products, count in self._rule_outcomes(
-                node, candidate, diagnostics, key
-            ):
-                if self._sharing_limit_reached():
-                    break
-                if tuple(sorted(map(str, products))) != outcome.precursors:
-                    continue
-                child_id = self.curr_tree_size
-                if self._add_child_if_new(
-                    context, products, candidate, rma_applications=count
-                ):
-                    accepted = True
-                    if self.nodes[child_id].is_solved():
-                        self.winning_nodes.append(child_id)
-                        self.found_a_route = True
-                        self.stats.continuation_routes_found += 1
-                    break
-            self._record_rule_diagnostics(node_id, candidate, diagnostics)
-            if accepted:
-                return True
-        return False
+        replay_continuations(self)
 
     def _iter_rules(self, curr_node: Node):
         """Yield reaction rules from each enabled source for the current node.
@@ -1046,17 +881,7 @@ class Tree:
             policy_probability=prob if rule_source == POLICY_SOURCE_NAME else None,
         )
         if self._continuations is not None:
-            self._continuations.register(child_id, child_node)
-            self.stats.continuations_published += self._continuations.observe(
-                curr_node, child_node, candidate
-            )
-            # Stereo and stock checks materialize Chython's lazy atom views.
-            # Retain a fresh native graph after all checks. flush_cache()
-            # alone would leave the Python atom objects attached. Keep the
-            # Precursor shared by the queue, ancestry and route records.
-            for precursor in new_precursor:
-                if type(precursor.molecule) is MoleculeContainer:
-                    precursor.molecule = copy_molecule(precursor.molecule)
+            context.record_child(self, child_id, child_node, candidate)
         tmp_products.add(product_key)
         return True
 

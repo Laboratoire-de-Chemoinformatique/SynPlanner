@@ -116,6 +116,26 @@ def test_new_occurrence_receives_preexisting_proof():
     assert [path(tree, n) for n in tree.winning_nodes] == [(14, 12, 7, 4)]
 
 
+def test_replay_filters_unrelated_outcomes_without_losing_them_at_expansion():
+    # The higher-ranked 7 -> 6 is ungrounded. Only 7 -> 4 should replay.
+    tree = fixture_tree({**DIAMOND, 7: [(6,), (4,)]})
+    tree._expand_node(1)
+    left, right = sorted(tree.children[1])
+    tree._expand_node(left)
+    tree._expand_node(right)
+    (donor,) = tree.children[left]
+    (receiver,) = tree.children[right]
+    tree._expand_node(donor)
+    tree._replay_continuations()
+    (winner,) = tree.winning_nodes
+    assert tree.children[receiver] == {winner}
+    assert path(tree, winner)[-1] == 4
+
+    tree._expand_node(receiver)
+    assert winner in tree.children[receiver]
+    assert sorted(path(tree, n)[-1] for n in tree.children[receiver]) == [4, 6]
+
+
 def test_unpurchased_small_endpoints_do_not_publish_continuations():
     tree = fixture_tree(DIAMOND, stock=(), min_mol_size=4).run()
     assert len(tree.winning_nodes) == 2
