@@ -59,3 +59,28 @@ def test_zero_budget_retains_replay_when_paused_and_resumed(monkeypatch):
     assert [i for i, _ in tree.stats.routes_found_at] == [4, 4]
     assert tree.stats.rule_outcome_cache_hits == 0
     assert tree.stats.tree_rule_applications > 0
+
+
+def test_nodes_share_their_rule_key_with_their_own_precursors():
+    tree = fixture_tree(DIAMOND).run()
+    assert tree.stats.continuation_routes_found == 1
+    for node_id in tree.winning_nodes:
+        node = tree.nodes[node_id]
+        assert node.rule_key == f"{node.rule_source}:{node.rule_id}"
+        for precursor in node.new_precursors:
+            assert precursor.molecule.meta["rule_key"] is node.rule_key
+
+
+def test_leaf_children_are_mutable_independent_and_addressable():
+    tree = fixture_tree(DIAMOND)
+    tree._expand_node(1)
+    tree.newickify()
+    tree.to_stats_dict()
+    for children in (tree.children, tree.redundant_children):
+        assert set(children) == set(tree.nodes)
+        assert children[2] == children[3] == set()
+        children[2].add(47)
+        assert children.get(2) == {47}
+        assert children[3] == set()
+        with pytest.raises(KeyError):
+            children[400]

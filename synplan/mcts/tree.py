@@ -1011,6 +1011,7 @@ class Tree:
         child_node = Node(
             precursors_to_expand=precursors_to_expand,
             new_precursors=new_precursor,
+            rule_key=rule_key,
             stereo_obligations=obligations,
             stereo_events=tuple(assessment["events"]),
             stereo_evidence=tuple(evidence),
@@ -1120,7 +1121,9 @@ class Tree:
         new_node.prob = policy_prob if policy_prob is not None else 0.0
         new_node.rule_id = rule_id
         new_node.rule_source = rule_source
-        new_node.rule_key = self._make_rule_key(rule_source, rule_id)
+        new_node.rule_key = new_node.rule_key or self._make_rule_key(
+            rule_source, rule_id
+        )
         new_node.policy_rank = policy_rank
         new_node.policy_probability = policy_probability
         new_node.depth = self.nodes[node_id].depth + 1
