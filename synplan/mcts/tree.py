@@ -34,7 +34,7 @@ from synplan.mcts.config import TreeConfig
 from synplan.mcts.continuation import ContinuationIndex
 from synplan.mcts.evaluation import EvaluationStrategy
 from synplan.mcts.node import Node
-from synplan.mcts.outcome_cache import OwnedProducts, RuleOutcomeCache
+from synplan.mcts.outcome_cache import OwnedProducts, RuleOutcomeCache, copy_molecule
 from synplan.mcts.policy import Policy, PriorityPolicy
 
 from .algorithm import (
@@ -1037,6 +1037,13 @@ class Tree:
             self.stats.continuations_published += self._continuations.observe(
                 curr_node, child_node, candidate
             )
+            # Stereo and stock checks materialize Chython's lazy atom views.
+            # Retain a fresh native graph after all checks. flush_cache()
+            # alone would leave the Python atom objects attached. Keep the
+            # Precursor shared by the queue, ancestry and route records.
+            for precursor in new_precursor:
+                if type(precursor.molecule) is MoleculeContainer:
+                    precursor.molecule = copy_molecule(precursor.molecule)
         tmp_products.add(product_key)
         return True
 

@@ -1,10 +1,14 @@
 """Memory limits and lifetime of the live pruning data."""
 
+import pickle
+
 import pytest
+from chython import smiles
 from test_continuation_reuse import DIAMOND, fixture_tree
 
+from synplan.chem.stereo import has_stereo_groups, stereo_requirements
 from synplan.mcts.config import TreeConfig
-from synplan.mcts.outcome_cache import RuleOutcomeCache
+from synplan.mcts.outcome_cache import RuleOutcomeCache, copy_molecule
 
 
 def test_budget_round_trip_and_nonnegative():
@@ -12,6 +16,30 @@ def test_budget_round_trip_and_nonnegative():
     assert TreeConfig.from_dict(config.to_dict()).rule_outcome_cache_budget_mb == 8
     with pytest.raises(ValueError):
         TreeConfig(rule_outcome_cache_budget_mb=-1)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["C[C@@H](F)Cl", "C/C=C/C(=O)O", "CC=[C@]=CC", "C[C@H](O)[C@H](N)C(=O)O |&1:1,3|"],
+)
+def test_compaction_preserves_mapped_stereo_and_key(text):
+    molecule = smiles(text)
+    molecule.remap({1: 41})
+    molecule.atom(41).xy = (-1.25, 2.5)
+    molecule.meta["rule_key"] = "policy:17"
+    key = RuleOutcomeCache.molecule_key(molecule)
+    assert key is not None
+    expected = format(molecule, "m")
+    compact = copy_molecule(molecule)
+    assert compact.meta == molecule.meta
+    assert format(compact, "m") == expected
+    assert stereo_requirements(compact) == stereo_requirements(molecule)
+    assert has_stereo_groups(compact) == has_stereo_groups(molecule)
+    assert RuleOutcomeCache.molecule_key(compact) == key
+    restored = pickle.loads(pickle.dumps(key))
+    assert {key: 1}[restored] == 1
+    compact.atom(41).xy.x = 2.5
+    assert molecule.atom(41).xy.x == -1.25
 
 
 def test_zero_budget_retains_replay_when_paused_and_resumed(monkeypatch):
