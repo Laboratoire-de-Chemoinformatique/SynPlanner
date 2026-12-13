@@ -16,12 +16,3 @@ def restore_reaction_metadata(reaction, metadata: Any) -> None:
 
     if isinstance(metadata, Mapping):
         reaction.meta.update(metadata)
-        restore_rma_count(reaction.meta)
-
-
-def restore_rma_count(metadata: dict) -> None:
-    """Upgrade grouped steps from early 1.8.2 files and pickles in place."""
-    legacy = metadata.get("rma")
-    if isinstance(legacy, Mapping) and "applications" in legacy:
-        metadata.setdefault("rma_applications", legacy["applications"])
-        del metadata["rma"]

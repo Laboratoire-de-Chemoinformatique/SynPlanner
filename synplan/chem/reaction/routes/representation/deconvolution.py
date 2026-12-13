@@ -89,10 +89,7 @@ def reactions_from_route_cgr(route_cgr: CGRContainer) -> dict[int, ReactionConta
             else ReactionContainer.from_cgr(cgr)
         )
         if step - 1 in counts:
-            count = counts[step - 1]
-            if isinstance(count, dict):  # Earlier RouteCGR pickles.
-                count = count["applications"]
-            reactions[step - 1].meta["rma_applications"] = count
+            reactions[step - 1].meta["rma_applications"] = counts[step - 1]
     return reactions
 
 

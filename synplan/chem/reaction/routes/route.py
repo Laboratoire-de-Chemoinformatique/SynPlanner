@@ -19,7 +19,6 @@ from synplan.chem.building_blocks import (
     BuildingBlockCatalogue,
 )
 from synplan.chem.reaction.routes.io.json import read_route_tree, route_tree
-from synplan.chem.reaction.routes.io.metadata import restore_rma_count
 from synplan.chem.reaction.routes.representation.route_cgr import build_route_cgr
 from synplan.chem.reaction.routes.traversal import (
     linearise,
@@ -132,10 +131,6 @@ class Step:
     def __post_init__(self) -> None:
         if not any(self.product is mol for mol in self.reaction.products):
             raise ValueError(f"{self.product} is not a product of {self.reaction}")
-
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-        restore_rma_count(self.reaction.meta)
 
     def __repr__(self) -> str:
         return f"<Step {self.reaction}>"
@@ -702,8 +697,9 @@ class Route:
             reactions = dict(result.reactions_dict)
             # Composition rewrites every step: it renumbers them onto one atom
             # numbering and hands back the by-products the search's steps left
-            # out. Match each reactant to an earlier product by structure,
-            # then use the reconciled atom maps to distinguish copies.
+            # out. Neither the objects nor the numbering survive, so the link
+            # falls back to spelling, the way a route read out of a file is
+            # linked -- an earlier step that makes what this one consumes.
             products = {}
             for index, step in enumerate(self.steps):
                 composed = next(
@@ -717,10 +713,12 @@ class Route:
             target = products[root_step(self.steps)]
 
             def source_of(mol: MoleculeContainer, consumer: int | None):
-                """Find the matching product with the most shared atom IDs.
+                """Which earlier step makes ``mol`` -- by the atoms they share.
 
-                A stock leaf can reuse a local atom ID from an unrelated
-                intermediate. Only products of the same molecule can supply it.
+                Composition numbers every step onto one graph, so the step whose
+                product is built from these atoms is the one that made it. Two
+                steps making the same molecule are still two steps, and spelling
+                could not tell them apart.
                 """
                 atoms = frozenset(mol)
                 shared, index = max(

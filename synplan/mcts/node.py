@@ -110,8 +110,6 @@ class Node:
     def rma_metadata(self) -> dict[str, int]:
         """Include a site count only for grouped priority-rule applications."""
         count = getattr(self, "rma_applications", None)
-        if count is None and (history := getattr(self, "rma", None)):
-            count = history["applications"]  # Pickles with mapped site histories.
         return {"rma_applications": count} if count is not None else {}
 
     def __len__(self) -> int:

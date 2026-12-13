@@ -70,24 +70,16 @@ class CanonicalRetroReactor(Reactor):
             return self._patterns[0], self._products[0]
         return None
 
-    def mapped_sites(
-        self, molecule: MoleculeContainer
-    ) -> Iterator[tuple[dict[int, int], bool]]:
-        """Yield every orientation and whether ordinary matching would keep it."""
+    @property
+    def automorphism_filter(self) -> bool:
+        """Whether ordinary matching skips permutations of the same atoms."""
+        return self._automorphism_filter
+
+    def mapped_sites(self, molecule: MoleculeContainer) -> Iterator[dict[int, int]]:
+        """Yield every orientation of a one-to-one rule."""
         _validate_reactor_input(molecule)
-        template = self.single_template
-        if template is None:
-            return
-        query, _ = template
-        seen = set()
-        for mapping in query.get_mapping(molecule, automorphism_filter=False):
-            if self._automorphism_filter:
-                atoms = frozenset(mapping.values())
-                keep = atoms not in seen
-                seen.add(atoms)
-                yield mapping, keep
-            else:
-                yield mapping, True
+        if template := self.single_template:
+            yield from template[0].get_mapping(molecule, automorphism_filter=False)
 
     def apply_at(
         self, molecule: MoleculeContainer, mapping: dict[int, int], *, recheck: bool
@@ -97,8 +89,7 @@ class CanonicalRetroReactor(Reactor):
         template = self.single_template
         if template is None:
             return None
-        query, _ = template
-        if recheck and mapping not in query.get_mapping(
+        if recheck and mapping not in template[0].get_mapping(
             molecule, automorphism_filter=False, searching_scope=set(mapping.values())
         ):
             return None

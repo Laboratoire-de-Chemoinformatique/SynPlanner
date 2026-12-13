@@ -530,25 +530,20 @@ class _Fold:
         self.bond_states = {}
         self.accum = self.cgrs[-1]
         self.max_num = _next_atom_number(*self.cgrs)
-        self.reactions_dict = {} if return_reactions_dict else None
+        self.reactions_dict = None
         if return_reactions_dict and self.rma_steps:
-            # Reconciled exports need the actual participants. Decomposition
-            # can invent by-products and loses implicit H on pyrrole nitrogen.
+            # Decomposing grouped routes can invent by-products and lose
+            # implicit hydrogens on pyrrole nitrogens.
             self.reactions_dict = {i: r.copy() for i, r in enumerate(reactions)}
-        last = len(reactions) - 1
-        self.label(last, self.accum)
-        self.keep(last, self.accum)
-
-    def remap(self, step, cgr, mapping, *, copy=True):
-        """Keep the original reaction participants aligned with the step graph."""
-        if self.reactions_dict is not None and self.rma_steps:
-            reaction = self.reactions_dict[step]
-            for molecule in reaction.molecules():
-                molecule.remap(
-                    {n: m for n, m in mapping.items() if molecule.has_atom(n)}
+        elif return_reactions_dict:
+            self.reactions_dict = {
+                len(reactions) - 1: (
+                    reactions[-1].copy()
+                    if self.preserve_stereo
+                    else ReactionContainer.from_cgr(self.cgrs[-1])
                 )
-            reaction.flush_cache()
-        return remap_source_cgr(cgr, mapping, copy=copy)
+            }
+        self.label(len(reactions) - 1, self.cgrs[-1])
 
     def label(self, step: int, cgr) -> None:
         """Record one step's deconvolution labels and route orders."""
@@ -569,10 +564,19 @@ class _Fold:
             self.atom_step_orders,
         )
 
-    def keep(self, step: int, cgr) -> None:
-        """Hold the step's reaction, when the caller asked for them."""
+    def keep(self, step: int, cgr, *remaps) -> None:
+        """Keep the original participants of grouped routes in the CGR numbering."""
 
-        if self.reactions_dict is not None and not self.rma_steps:
+        if self.reactions_dict is None:
+            return
+        if self.rma_steps:
+            reaction = self.reactions_dict[step]
+            for mapping in remaps:
+                if mapping:
+                    for mol in reaction.molecules():
+                        mol.remap({n: m for n, m in mapping.items() if mol.has_atom(n)})
+            reaction.flush_cache()
+        else:
             self.reactions_dict[step] = (
                 cgr._stereo_source.copy()
                 if self.preserve_stereo
@@ -636,7 +640,7 @@ def _compose_route_cgr_legacy(
       - on error: None
     """
 
-    def remap_composition_conflicts(step, curr_cgr, accum_cgr, start_num):
+    def remap_composition_conflicts(curr_cgr, accum_cgr, start_num):
         used_nums = set(curr_cgr) | set(accum_cgr)
         remap = {}
         next_num = start_num
@@ -661,7 +665,7 @@ def _compose_route_cgr_legacy(
             next_num += 1
 
         if remap:
-            curr_cgr = fold.remap(step, curr_cgr, remap)
+            curr_cgr = remap_source_cgr(curr_cgr, remap)
         return curr_cgr, next_num, remap
 
     def update_react_remaps_for_conflicts(react_dict, reaction, remap):
@@ -688,12 +692,12 @@ def _compose_route_cgr_legacy(
         fold = _Fold(reactions, return_reactions_dict)
         # fold backwards through the earlier steps
         for idx in range(len(reactions) - 2, -1, -1):
-            curr_cgr, fold.max_num, _ = remap_composition_conflicts(
-                idx, fold.cgrs[idx], fold.accum, fold.max_num
+            curr_cgr, fold.max_num, remap = remap_composition_conflicts(
+                fold.cgrs[idx], fold.accum, fold.max_num
             )
             fold.label(idx, curr_cgr)
             fold.accum = _compose_cgrs(curr_cgr, fold.accum, preserve_transient_bonds)
-            fold.keep(idx, curr_cgr)
+            fold.keep(idx, curr_cgr, remap)
         return fold.finish(preserve_transient_bonds)
 
     # ----------- tree-based route ------------
@@ -719,7 +723,7 @@ def _compose_route_cgr_legacy(
             prev_remap = react_dict.get(tuple_atoms, {})
 
             if prev_remap:
-                curr_cgr = fold.remap(step, curr_cgr, prev_remap)
+                curr_cgr = remap_source_cgr(curr_cgr, prev_remap)
 
             # identify new atom-numbers for any overlap
             target_block = process_target_blocks(
@@ -749,7 +753,7 @@ def _compose_route_cgr_legacy(
                     if curr_cgr.has_atom(source) and not curr_cgr.has_atom(target)
                 }
             if dict_map:
-                curr_cgr = fold.remap(step, curr_cgr, dict_map, copy=False)
+                curr_cgr = remap_source_cgr(curr_cgr, dict_map, copy=False)
 
             # update our react_dict & bb_set
             react_dict, bb_set = update_reaction_dict(
@@ -760,14 +764,14 @@ def _compose_route_cgr_legacy(
 
             # apply the new overlap-mapping
             if mapping:
-                curr_cgr = fold.remap(step, curr_cgr, mapping, copy=False)
+                curr_cgr = remap_source_cgr(curr_cgr, mapping, copy=False)
 
             curr_cgr, fold.max_num, conflict_mapping = remap_composition_conflicts(
-                step, curr_cgr, accum_cgr, fold.max_num
+                curr_cgr, accum_cgr, fold.max_num
             )
             update_react_remaps_for_conflicts(react_dict, reaction, conflict_mapping)
             fold.label(step, curr_cgr)
-            fold.keep(step, curr_cgr)
+            fold.keep(step, curr_cgr, prev_remap, dict_map, mapping, conflict_mapping)
             accum_cgr = _compose_cgrs(curr_cgr, accum_cgr, preserve_transient_bonds)
 
         fold.accum = accum_cgr

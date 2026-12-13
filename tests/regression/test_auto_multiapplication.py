@@ -379,7 +379,7 @@ def test_remapping_mixed_route_keeps_rma_out_of_stereo_snapshots():
     assert_count(reactions_from_route_cgr(graph)[0], count=2)
 
 
-def test_legacy_grouped_metadata_is_read_as_a_count():
+def test_grouped_count_survives_mapped_reader_and_pickle():
     target = linear()
     target.remap({n: n + 500 for n in target})
     tree = tree_for(target, "auto")
@@ -387,20 +387,11 @@ def test_legacy_grouped_metadata_is_read_as_a_count():
     winner = next(i for i in tree.children[1] if tree.nodes[i].rma_applications)
     route = Route.from_tree(tree, winner)
     data = route.to_json()
-    metadata = data["children"][0]["meta"]
-    metadata["rma"] = {
-        "applications": metadata.pop("rma_applications"),
-        "sites": [{}, {}, {}],
-    }
     mapped, _ = read_stereo_route(data)
-    legacy = route.steps[0].reaction.meta
-    del legacy["rma_applications"]
-    legacy["rma"] = metadata["rma"]
     for restored in (Route.from_json(data), mapped, pickle.loads(pickle.dumps(route))):
         assert_count(restored.steps[0].reaction)
         assert "rma" not in restored.to_json()["children"][0]["meta"]
         assert restored.route_cgr().route_rma_steps == {0: 3}
-    assert "rma" in metadata
 
 
 def test_grouped_step_reconciles_reused_oxygen_id():

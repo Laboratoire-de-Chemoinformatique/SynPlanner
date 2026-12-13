@@ -10,7 +10,6 @@ import re
 from copy import deepcopy
 from itertools import count
 
-from synplan.chem.reaction.routes.io.metadata import restore_reaction_metadata
 from synplan.chem.reaction.routes.route import Route, Step, StepOrigin
 from synplan.chem.reaction.routes.stereo import (
     align_stereo,
@@ -198,7 +197,7 @@ def read_stereo_steps(
                 strip_stereo=strip_stereo,
                 max_mappings=max_mappings,
             )
-    restore_reaction_metadata(reaction, deepcopy(source.get("meta", {})))
+    reaction.meta.update(deepcopy(source.get("meta", {})))
     reaction.meta.update(
         stereo_source_reaction=raw,
         stereo_source_path=path,

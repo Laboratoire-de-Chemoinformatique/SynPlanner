@@ -147,17 +147,10 @@ def test_the_record_carries_the_graph_and_no_routes(searched, tmp_path):
     )
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_record_keeps_only_the_grouped_application_count(tmp_path, legacy):
+def test_record_keeps_only_the_grouped_application_count(tmp_path):
     tree = build_tree().run()
     winner = tree.winning_nodes[0]
-    node = tree.nodes[winner]
-    if legacy:
-        # State of a node unpickled from the mapped-history implementation.
-        del node.rma_applications
-        node.rma = {"applications": 3, "sites": [{}, {}, {}]}
-    else:
-        node.rma_applications = 3
+    tree.nodes[winner].rma_applications = 3
 
     path = write_search_record(tree, tmp_path / "tree.json")
     nodes = json.loads(path.read_text())["nodes"]
