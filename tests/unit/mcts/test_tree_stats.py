@@ -148,6 +148,28 @@ def test_stats_dict_exists_on_new_tree():
     assert tree.stats.total_rules_succeeded == 0
     assert tree.stats.policy_rules_tried == 0
     assert tree.stats.policy_rules_succeeded == 0
+
+
+def test_rollout_applications_belong_to_the_tree_that_requested_them():
+    rules = [(0.5, FakeReactor(lambda: [make_mol(5)]), 0)]
+    evaluator = load_evaluation_function(
+        RolloutEvaluationConfig(
+            policy_network=FakePolicy(rules, expand_deeper=True),
+            reaction_rules=[rules[0][1]],
+            building_blocks={str(make_mol(5))},
+            min_mol_size=0,
+        )
+    )
+    first = build_tree(rules=rules, evaluator=evaluator)
+    second = build_tree(rules=rules, evaluator=evaluator)
+    start = evaluator.rollout.rule_applications
+
+    for tree in (first, second, first):
+        tree._get_node_value(1)
+
+    assert evaluator.rollout.rule_applications == start + 3
+    assert first.to_stats_dict()["rollout_rule_applications"] == 2
+    assert second.to_stats_dict()["rollout_rule_applications"] == 1
     assert tree.stats.priority_rules_tried == 0
     assert tree.stats.priority_rules_succeeded == 0
     assert tree.stats.dead_end_nodes == 0

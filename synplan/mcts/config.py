@@ -31,6 +31,9 @@ class TreeConfig(BaseConfigModel):
     :param max_depth: The maximum depth of the tree.
     :param max_reaction_outcomes: Maximum mappings examined per rule application.
         Defaults to 5; larger values can retain alternate reaction sites.
+    :param enable_pruning: Reuse rule outcomes and stock-grounded continuations
+        in retrosynthetic UCT. Other search modes use their existing pruning
+        behavior. Defaults to False.
     :param ucb_type: Type of UCB used in the search algorithm. Options
         are "puct", "uct", "value", defaults to "uct".
     :param c_ucb: The exploration-exploitation balance coefficient used

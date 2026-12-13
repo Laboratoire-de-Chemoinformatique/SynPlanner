@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.3]
+
+- Retrosynthetic UCT with `enable_pruning: true` now caches rule outcomes and
+  reuses stock-grounded disconnections across occurrences of an intermediate.
+  Each route keeps its own parent chain, pending precursors and UCT statistics.
+- Search statistics report physical rule applications during expansion and
+  rollout, cache hits, and continuation reuse.
+
 ## [1.8.2]
 
 ### Added

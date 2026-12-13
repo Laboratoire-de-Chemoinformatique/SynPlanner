@@ -1,0 +1,91 @@
+.. _pruning:
+
+Sharing intermediates in UCT
+============================
+
+Two routes can reach the same molecule while owing different precursors. In
+1.8.3, retrosynthetic UCT can reuse the work done on that molecule. Enable
+both forms of reuse for a single target tree with this configuration.
+
+.. code-block:: yaml
+
+    tree:
+      algorithm: uct
+      enable_pruning: true
+
+Rule outcomes
+-------------
+
+The first cache records what a rule produced on a particular mapped
+molecule under particular application settings. It stores the ordered
+outcomes of the chemistry call, including the number of sites in a grouped
+priority-rule application. A complete call with no outcomes can also save a
+repeat call. Incomplete mapping work cannot establish an empty result.
+The tree retains up to 1,024 completed entries, evicting the least recently
+used entry. Custom reactors and molecules carrying unsupported metadata run
+directly. Rollout simulations use their usual policy and chemistry calls.
+
+Matching the unmapped molecule name is insufficient for this cache. Atom
+numbers and mapping order can affect which outcome a bounded rule application
+returns. On a hit, the receiving occurrence gets its own products and runs the
+ordinary child checks, including ancestry, stock compatibility and stereo.
+An outcome rejected on one path can still be admissible on another.
+
+Stock-grounded continuations
+----------------------------
+
+The second index records a reaction once every required precursor is either
+in stock or has a finite known synthesis ending in stock. Repeated copies of
+a precursor count separately. It associates the intermediate with the rule,
+the precursor multiset and the supporting continuation. Occurrences already
+waiting for that intermediate can use the discovery immediately. Occurrences
+created later can look it up when they reach the same molecule. A shorter
+synthesis, or one that avoids a previously blocking ancestor, can notify a
+receiver again. Publication requires actual stock at the leaves. An
+assumed-trivial fragment can still terminate an ordinary search route.
+
+For example, suppose two prefixes reach X. The first owes only X. The second
+has the pending queue ``[X, Y]``. The first prefix discovers ``X → P + Q``,
+where Q is in stock and the search has found a stock synthesis for P. The
+second prefix checks the X reaction against its own atom mapping, rule
+settings, ancestry and remaining depth. If accepted, its queue becomes
+``[Y, P]``. Y is still the next decision. Once P reaches the head of the queue,
+it can use its own continuation. The same information can travel in the other
+direction if the occurrence that discovers X's reaction still owes Y.
+
+Each accepted step creates or follows an ordinary child under the receiving
+parent. When overlapping templates give the same precursor multiset, the
+receiver tries its own candidates in local priority order. Its chosen step
+carries its own rule provenance, atom maps and grouped-application count.
+A completed prefix reaches the usual terminal and stereo checks and is
+available through the live route API and saved search record. A rejected
+continuation leaves the receiver eligible for ordinary expansion. Visits,
+priors and backed-up rewards belong to the occurrences on their respective
+search paths. Receiving a continuation does not count as another UCT sample.
+
+This differs from Syntheseus's unique-molecule AND/OR graph. In that graph a
+molecule has one node and its parents can all see a change in its solved
+status. Here the shared entry describes chemistry that another occurrence can
+try. Only the receiver can establish what that chemistry means for its whole
+queue and route. See the `Syntheseus 0.8.0 AND/OR graph implementation
+<https://github.com/microsoft/syntheseus/blob/v0.8.0/syntheseus/search/graph/and_or.py>`_.
+
+Reading the statistics
+----------------------
+
+``num_iter`` counts outer search iterations. A continuation can produce
+several decisions or complete more than one route in a single iteration.
+``total_rules_tried`` measures ordinary rule candidates considered during
+expansion. ``tree_rule_applications`` and ``rollout_rule_applications`` count
+actual calls to the chemistry routine in the tree and evaluator, respectively.
+One grouped application can invoke the underlying reactor multiple times.
+
+``rule_outcome_cache_hits`` counts calls served by the one-step cache.
+``continuations_published`` counts newly grounded continuations and improved
+witnesses for previously grounded reactions.
+``continuation_replay_attempts``, ``continuation_replay_successes`` and
+``continuation_replay_rejections`` describe replay at a receiving occurrence.
+``continuation_routes_found`` counts route discoveries during replay. Multiple
+winning occurrences can still describe the same chemical route. For comparing
+searches, report the discovery iteration of each distinct route together with
+the rule applications and elapsed time.

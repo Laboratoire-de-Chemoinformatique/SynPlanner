@@ -22,6 +22,7 @@ Practical usage is covered in :doc:`/configuration/configuration` and :doc:`/use
     value
     mcts
     planning
+    pruning
     priority_rules
     routes
     forward

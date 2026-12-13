@@ -58,6 +58,7 @@ class RolloutSimulator:
         self.max_depth = max_depth
         self.stochastic = stochastic
         self.max_reaction_outcomes = max_reaction_outcomes
+        self.rule_applications = 0
         self.match_stereo = True  # Set by the owning Tree, never a separate config.
 
     def _select_reaction(self, current_precursor: Precursor) -> tuple[bool, any, int]:
@@ -213,6 +214,7 @@ class RolloutSimulator:
         # Local import to avoid circular dependency
         from synplan.chem.reaction import apply_reaction_rule
 
+        self.rule_applications += 1
         return apply_reaction_rule(
             precursor_mol.molecule,
             rule,

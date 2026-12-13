@@ -31,8 +31,10 @@ from synplan.chem.stereo import (
     stereo_requirements,
 )
 from synplan.mcts.config import TreeConfig
+from synplan.mcts.continuation import ContinuationIndex
 from synplan.mcts.evaluation import EvaluationStrategy
 from synplan.mcts.node import Node
+from synplan.mcts.outcome_cache import RuleOutcomeCache
 from synplan.mcts.policy import Policy, PriorityPolicy
 
 from .algorithm import (
@@ -97,6 +99,14 @@ class TreeStats:
     first_solution_time: float | None = None
     routes_found_at: list[tuple[int, float]] = field(default_factory=list)
     iterations_without_expansion: int = 0
+    tree_rule_applications: int = 0
+    rule_outcome_cache_hits: int = 0
+    rollout_rule_applications: int = 0
+    continuations_published: int = 0
+    continuation_replay_attempts: int = 0
+    continuation_replay_successes: int = 0
+    continuation_replay_rejections: int = 0
+    continuation_routes_found: int = 0
     stereo_incompatible_outcomes: int = 0
     stereo_unresolved_outcomes: int = 0
     stereo_incomplete_assessments: int = 0
@@ -325,6 +335,17 @@ class Tree:
                 f"Unknown algorithm '{config.algorithm}'. Allowed: {list(ALGORITHMS.keys())}"
             )
         self.algorithm = ALGORITHMS[algo_key](self)
+        sharing = (
+            config.enable_pruning and algo_key == "uct" and config.direction == "retro"
+        )
+        self._continuations = (
+            ContinuationIndex(config.max_depth, self._sharing_limit_reached)
+            if sharing
+            else None
+        )
+        self._outcome_cache = RuleOutcomeCache() if sharing else None
+        if self._continuations is not None:
+            self._continuations.register(1, target_node)
 
         # forward validation
         if forward_assessor is not None and config.direction != "retro":
@@ -412,6 +433,11 @@ class Tree:
         previous_expansions = self.stats.expansion_calls
         try:
             is_solved, last_node_id = self.algorithm.step()
+            if self._continuations is not None:
+                self._replay_continuations()
+                if len(self.winning_nodes) > previous_routes:
+                    is_solved = True
+                    last_node_id = self.winning_nodes[previous_routes:]
         except StopIteration:
             self.stop_reason = self.stop_reason or "exhausted"
             raise
@@ -519,62 +545,48 @@ class Tree:
         )
 
         # Deduplicate accepted complete precursor multisets, including multiplicity.
-        tmp_products = set()
+        tmp_products = (
+            self._continuations.expanding(node_id)
+            if self._continuations is not None
+            else set()
+        )
         context = _ExpansionContext(
             node_id=node_id,
             parent=curr_node,
             previous_precursors=prev_precursor,
             seen_products=tmp_products,
         )
-        expanded = False
+        expanded = bool(tmp_products)
+        molecule_key = (
+            self._outcome_cache.molecule_key(curr_node.curr_precursor.molecule)
+            if self._outcome_cache is not None
+            else None
+        )
         for candidate in self._iter_rules(curr_node):
+            if self._continuations is not None and self._sharing_limit_reached():
+                break
             if self.forward_assessor is not None and self.time_limit_reached():
                 break
             self._increment_rule_stats(candidate.rule_source, tried=1)
             rule_produced = False
-            mode = (
-                candidate.rule_source != POLICY_SOURCE_NAME
-                and self.config.priority_rule_multiapplication
-            )
-            if mode == "auto" and self.config.direction != "retro":
-                mode = False
             diagnostics = []
-            for products, count in apply_reaction_rule(
-                curr_node.curr_precursor.molecule,
-                candidate.rule,
-                top_reactions_num=self.config.max_reaction_outcomes,
-                multirule=mode,
-                rm_dup=mode is True,
-                max_mapping_work=self.config.max_mapping_work,
-                diagnostics=diagnostics,
-                with_counts=True,
+            for products, count in self._rule_outcomes(
+                curr_node, candidate, diagnostics, molecule_key
             ):
+                if self._continuations is not None and self._sharing_limit_reached():
+                    break
                 if self._add_child_if_new(
                     context, products, candidate, rma_applications=count
                 ):
                     rule_produced = True
                     expanded = True
-            for diagnostic in diagnostics:
-                self.stereo_diagnostics.append(
-                    {
-                        "node": node_id,
-                        "rule_key": self._make_rule_key(
-                            candidate.rule_source, candidate.rule_id
-                        ),
-                        **diagnostic,
-                    }
-                )
-                self.stats.stereo_incomplete_assessments += 1
+            self._record_rule_diagnostics(node_id, candidate, diagnostics)
 
             if rule_produced:
                 self._increment_rule_stats(candidate.rule_source, succeeded=1)
 
         # update statistics
-        for diagnostic in curr_node.curr_precursor.molecule.meta.pop(
-            "query_assessment_diagnostics", ()
-        ):
-            self.stereo_diagnostics.append({"node": node_id, **diagnostic})
-            self.stats.stereo_incomplete_assessments += 1
+        self._record_query_diagnostics(node_id)
         self.stats.expansion_calls += 1
         if expanded:
             self.stats.expansion_successes += 1
@@ -586,6 +598,136 @@ class Tree:
         if not expanded and node_id == 1:
             self.stop_reason = self.stop_reason or "exhausted"
             raise StopIteration("\nThe target molecule was not expanded.")
+
+    def _rule_outcomes(self, node, candidate, diagnostics, molecule_key):
+        """Run or replay the chemistry before the occurrence-specific checks."""
+        mode = (
+            candidate.rule_source != POLICY_SOURCE_NAME
+            and self.config.priority_rule_multiapplication
+        )
+        if mode == "auto" and self.config.direction != "retro":
+            mode = False
+        options = dict(
+            top_reactions_num=self.config.max_reaction_outcomes,
+            multirule=mode,
+            rm_dup=mode is True,
+            max_mapping_work=self.config.max_mapping_work,
+            diagnostics=diagnostics,
+        )
+        molecule = node.curr_precursor.molecule
+        if self._outcome_cache is None:
+            self.stats.tree_rule_applications += 1
+            yield from apply_reaction_rule(
+                molecule, candidate.rule, with_counts=True, **options
+            )
+            return
+        try:
+            yield from self._outcome_cache.apply(
+                molecule,
+                candidate.rule,
+                molecule_key=molecule_key,
+                apply_rule=apply_reaction_rule,
+                **options,
+            )
+        finally:
+            self.stats.tree_rule_applications = self._outcome_cache.reactor_calls
+            self.stats.rule_outcome_cache_hits = self._outcome_cache.hits
+
+    def _sharing_limit_reached(self):
+        return len(self.nodes) >= self.config.max_tree_size or self.time_limit_reached()
+
+    def _record_rule_diagnostics(self, node_id, candidate, diagnostics):
+        for diagnostic in diagnostics:
+            self.stereo_diagnostics.append(
+                {
+                    "node": node_id,
+                    "rule_key": self._make_rule_key(
+                        candidate.rule_source, candidate.rule_id
+                    ),
+                    **diagnostic,
+                }
+            )
+            self.stats.stereo_incomplete_assessments += 1
+
+    def _record_query_diagnostics(self, node_id):
+        molecule = self.nodes[node_id].curr_precursor.molecule
+        for diagnostic in molecule.meta.pop("query_assessment_diagnostics", ()):
+            self.stereo_diagnostics.append({"node": node_id, **diagnostic})
+            self.stats.stereo_incomplete_assessments += 1
+
+    def _replay_continuations(self):
+        """Materialize known steps at their receiving occurrence without a UCT visit."""
+        index = self._continuations
+        while index.pending and not self._sharing_limit_reached():
+            if self.stop_at_first and self.found_a_route:
+                break
+            job = index.pop()
+            if job is None:
+                continue
+            node_id, outcome = job
+            node = self.nodes[node_id]
+            self.stats.continuation_replay_attempts += 1
+            try:
+                accepted = index.fits(node, outcome) and self._replay_step(
+                    node_id, outcome
+                )
+            finally:
+                self._record_query_diagnostics(node_id)
+            if accepted:
+                self.stats.continuation_replay_successes += 1
+                index.applied[node_id].add(outcome)
+            else:
+                self.stats.continuation_replay_rejections += 1
+
+    def _replay_step(self, node_id, outcome):
+        node = self.nodes[node_id]
+        # A custom policy can depend on the occurrence. Its own ranking and rule
+        # admission still govern the candidate, even with a proof from another path.
+        candidates = []
+        for candidate in self._iter_rules(node):
+            candidates.append(candidate)
+            if (candidate.rule_source, candidate.rule_id) == (
+                outcome.rule_source,
+                outcome.rule_id,
+            ):
+                break
+        else:
+            return False
+        context = _ExpansionContext(
+            node_id,
+            node,
+            node.curr_precursor.prev_precursors,
+            self._continuations.replayed_products.setdefault(node_id, set()),
+        )
+        key = self._outcome_cache.molecule_key(node.curr_precursor.molecule)
+        # A higher-ranked rule can produce the same multiset. The first
+        # locally accepted outcome owns that child, just as in full expansion.
+        for candidate in candidates:
+            if self._sharing_limit_reached():
+                return False
+            diagnostics = []
+            accepted = False
+            for products, count in self._rule_outcomes(
+                node, candidate, diagnostics, key
+            ):
+                if self._sharing_limit_reached():
+                    break
+                if tuple(sorted(map(str, products))) != outcome.precursors:
+                    continue
+                child_id = self.curr_tree_size
+                if self._add_child_if_new(
+                    context, products, candidate, rma_applications=count
+                ):
+                    accepted = True
+                    if self.nodes[child_id].is_solved():
+                        self.winning_nodes.append(child_id)
+                        self.found_a_route = True
+                        self.stats.continuation_routes_found += 1
+                    break
+            self._record_rule_diagnostics(node_id, candidate, diagnostics)
+            if accepted:
+                return True
+        return False
 
     def _iter_rules(self, curr_node: Node):
         """Yield reaction rules from each enabled source for the current node.
@@ -816,6 +958,8 @@ class Tree:
                     }
                 )
                 self.stats.stereo_incomplete_assessments += 1
+        if self._continuations is not None and self._sharing_limit_reached():
+            return False
         # State comparison is linear in explicitly stored records, never in all
         # possible stereoisomer assignments.
         history = curr_node.stereo_history
@@ -831,7 +975,7 @@ class Tree:
                 (history + json.dumps(local, sort_keys=True)).encode()
             ).hexdigest()
         pruning_key = (precursors_to_expand, obligations.key, history)
-        if self.config.enable_pruning:
+        if self.config.enable_pruning and self._continuations is None:
             if (
                 precursors_to_expand != ()
                 and pruning_key
@@ -862,6 +1006,7 @@ class Tree:
         for np in new_precursor:
             np.prev_precursors = [np, *prev_precursor]
 
+        child_id = self.curr_tree_size
         self._add_node(
             node_id=node_id,
             new_node=child_node,
@@ -871,6 +1016,11 @@ class Tree:
             rule_source=rule_source,
             policy_probability=prob if rule_source == POLICY_SOURCE_NAME else None,
         )
+        if self._continuations is not None:
+            self._continuations.register(child_id, child_node)
+            self.stats.continuations_published += self._continuations.observe(
+                curr_node, child_node, candidate
+            )
         tmp_products.add(product_key)
         return True
 
@@ -1068,11 +1218,18 @@ class Tree:
         node = self.nodes[node_id]
         if node.is_terminal() and not node.is_solved():
             return 0.0
-        node_value = self.evaluator.evaluate_node(
-            node=node,
-            node_id=node_id,
-            nodes=self.nodes,
-        )
+        rollout = getattr(self.evaluator, "rollout", None)
+        previous_calls = getattr(rollout, "rule_applications", 0)
+        try:
+            node_value = self.evaluator.evaluate_node(
+                node=node,
+                node_id=node_id,
+                nodes=self.nodes,
+            )
+        finally:
+            self.stats.rollout_rule_applications += (
+                getattr(rollout, "rule_applications", 0) - previous_calls
+            )
         # Heuristic values are proposal scores. An unresolved stereo operation
         # must not receive the same maximal value as a fulfilled route.
         return min(node_value, 0.5) if node.stereo_obligations else node_value
@@ -1544,6 +1701,14 @@ class Tree:
             "unique_expanded_molecules": len(self._expanded_molecule_keys),
             "unique_expanded_states": len(self._expanded_state_keys),
             "iterations_without_expansion": self.stats.iterations_without_expansion,
+            "tree_rule_applications": self.stats.tree_rule_applications,
+            "rule_outcome_cache_hits": self.stats.rule_outcome_cache_hits,
+            "rollout_rule_applications": self.stats.rollout_rule_applications,
+            "continuations_published": self.stats.continuations_published,
+            "continuation_replay_attempts": self.stats.continuation_replay_attempts,
+            "continuation_replay_successes": self.stats.continuation_replay_successes,
+            "continuation_replay_rejections": self.stats.continuation_replay_rejections,
+            "continuation_routes_found": self.stats.continuation_routes_found,
             "root_disconnections": len(self.children[1]),
             "solved_root_disconnections": len(
                 {
