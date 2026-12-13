@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-
 from chython.containers import CGRContainer, ReactionContainer
 
 from synplan.chem.reaction.routes.representation.state import (
@@ -76,11 +74,12 @@ def _step_cgr(route_cgr: CGRContainer, step: int) -> CGRContainer:
     return step_cgr
 
 
-def _source_reactions(route_cgr: CGRContainer) -> dict[int, ReactionContainer]:
+def reactions_from_route_cgr(route_cgr: CGRContainer) -> dict[int, ReactionContainer]:
     """Reconstruct mapped reaction steps from native RouteCGR labels."""
     from synplan.chem.reaction.routes.representation.stereo import restore
 
     snapshots = getattr(route_cgr, "route_stereo_steps", None)
+    counts = getattr(route_cgr, "route_rma_steps", {})
     reactions = {}
     for step in _step_ids(route_cgr):
         cgr = _step_cgr(route_cgr, step)
@@ -89,22 +88,11 @@ def _source_reactions(route_cgr: CGRContainer) -> dict[int, ReactionContainer]:
             if snapshots is not None
             else ReactionContainer.from_cgr(cgr)
         )
-    return reactions
-
-
-def reactions_from_route_cgr(route_cgr: CGRContainer) -> dict[int, ReactionContainer]:
-    """Recover native steps and their mapped site histories."""
-    reactions = _source_reactions(route_cgr)
-    for step, history in getattr(route_cgr, "route_rma_steps", {}).items():
-        # A projection may have discarded a transient bond. Do not attach
-        # site edits to a step that no longer contains those bonds.
-        for site in history["sites"]:
-            for edits in site.values():
-                for a, b, *_ in edits:
-                    bond = route_cgr.get_bond(a, b)
-                    if step + 1 not in getattr(bond, "route_bond_step_states", {}):
-                        raise ValueError(f"Missing RMA bond {a}-{b} in step {step}")
-        reactions[step].meta["rma"] = deepcopy(history)
+        if step - 1 in counts:
+            count = counts[step - 1]
+            if isinstance(count, dict):  # Earlier RouteCGR pickles.
+                count = count["applications"]
+            reactions[step - 1].meta["rma_applications"] = count
     return reactions
 
 

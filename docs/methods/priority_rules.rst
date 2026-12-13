@@ -119,12 +119,10 @@ reserve one slot for a valid combined outcome. The matcher shares
 overlapping centers, competing orientations or explicit stereochemistry on
 the molecule or rule leave only the valid single-site outcomes.
 
-Each combined opening occupies one search step. Its reaction metadata
-``meta.rma`` contains ``applications`` and a list of ``sites`` in application
-order. In the retrosynthetic direction, each site records ``broken`` and
-``formed`` bonds as ``[atom_map_1, atom_map_2, order]`` and ``modified`` bonds as
-``[atom_map_1, atom_map_2, old_order, new_order]``. Grouping represents a search
-choice and does not establish that the chemistry can be performed in one pot.
+Each combined opening occupies one search step. Only grouped steps carry
+``meta.rma_applications``, the number of sites opened together. For example,
+opening three independent furans gives a count of three. Grouping does not
+establish that the chemistry can be performed in one pot.
 
 SMARTS dialect note
 -------------------

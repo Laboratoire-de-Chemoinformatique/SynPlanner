@@ -7,6 +7,7 @@ molecule/reaction nodes before object linking can erase the inconsistency.
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from itertools import count
 
 from synplan.chem.reaction.routes.io.metadata import restore_reaction_metadata
@@ -197,7 +198,7 @@ def read_stereo_steps(
                 strip_stereo=strip_stereo,
                 max_mappings=max_mappings,
             )
-    restore_reaction_metadata(reaction, source.get("meta"), mapping=mapping)
+    restore_reaction_metadata(reaction, deepcopy(source.get("meta", {})))
     reaction.meta.update(
         stereo_source_reaction=raw,
         stereo_source_path=path,

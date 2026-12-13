@@ -93,13 +93,15 @@ def test_auto_priority_rule_cli_exports_one_grouped_step(
     [[root]] = json.loads((tmp_path / "out/extracted_routes.json").read_text())
     [step] = root["children"]
     assert step["rule_source"] == "priority"
-    assert step["meta"]["rma"]["applications"] == 2
+    assert step["meta"]["rma_applications"] == 2
+    assert "rma" not in step["meta"]
     assert step["children"][0]["in_stock"]
     mapped = json.loads(
         (tmp_path / "out/extracted_routes_html/mapped_routes_0.json").read_text()
     )
     [exported] = mapped.values()
-    assert exported["children"][0]["meta"]["rma"] == step["meta"]["rma"]
+    assert exported["children"][0]["meta"]["rma_applications"] == 2
+    assert "rma" not in exported["children"][0]["meta"]
 
 
 @pytest.mark.parametrize(

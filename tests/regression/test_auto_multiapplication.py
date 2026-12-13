@@ -1,6 +1,7 @@
-"""Site selection, search boundaries and mapped history for automatic RMA."""
+"""Site selection, search boundaries and application counts for automatic RMA."""
 
 import json
+import pickle
 
 import pytest
 from chython import smiles, synthon_smiles
@@ -101,9 +102,9 @@ def test_priority_modes_and_policy_isolation(mode, count):
         tree = tree_for(linear(), mode, priority=priority)
         tree._expand_node(1)
         assert len(tree.children[1]) == (count if priority else 2)
-        assert sum(bool(tree.nodes[i].rma) for i in tree.children[1]) == int(
-            priority and mode == "auto"
-        )
+        assert sum(
+            bool(tree.nodes[i].rma_applications) for i in tree.children[1]
+        ) == int(priority and mode == "auto")
 
 
 @pytest.mark.parametrize("mode", [False, "auto"])
@@ -138,10 +139,11 @@ def test_original_sites_before_structural_dedup(rings, count):
     if rings == 1:
         assert results[0][1] is None
         return
-    (product,), history = results[-1]
-    assert history["applications"] == len(history["sites"]) == rings
-    assert len(set(product) - set(target)) == rings
-    assert len({site["formed"][0][1] for site in history["sites"]}) == rings
+    (product,), applications = results[-1]
+    assert applications == rings
+    added = set(product) - set(target)
+    assert len(added) == rings
+    assert all(product.atom(i).atomic_number == 8 for i in added)
     assert all(not h for _, h in results[:-1])
 
 
@@ -174,8 +176,8 @@ def test_other_priority_rules_keep_single_site_outcomes(rule, substrate):
 def test_cyclic_ba_can_cut_backbone_without_splitting():
     opened = mol_from_smiles(M, clean2d=False)
     for opening in range(3):
-        products, history = auto(opened, E)[0]
-        assert history is None and len(products) == 2
+        products, applications = auto(opened, E)[0]
+        assert applications is None and len(products) == 2
         opened = max(products, key=len)
         if opening == 0:
             cuts = auto(opened, BA)
@@ -202,7 +204,7 @@ def test_orientation_and_atom_numbering_do_not_change_chemistry(monkeypatch, lim
 def test_repeated_aliphatic_opening_and_overlapping_centers():
     rule = "[C:1]1-[CH2:2]-[O:3]-1>>[C:1]-[C:2]-[O:3]"
     independent = auto(smiles("C1OC1C2OC2"), rule)
-    assert independent[-1][1]["applications"] == 2
+    assert independent[-1][1] == 2
     # Both openings at the spiro atom would edit the same carbon.
     overlap = auto(smiles("C1OC12CO2"), rule)
     assert overlap and all(h is None for _, h in overlap)
@@ -212,10 +214,10 @@ def test_new_site_requires_a_later_search_step():
     rule = "[C:4](-[OH:5])-[C:1]1-[C:2]-[O:3]-1>>[C:4](-[O:5])-[C:1]-[C:2]-[O:3]"
     target = smiles("OCC1OC1C2OC2")
     # Opening the first epoxide supplies the OH needed by the second.
-    (((first,), history),) = auto(target, rule)
-    assert history is None and len(first.sssr) == 1
-    (((last,), history),) = auto(first, rule)
-    assert history is None and not last.sssr
+    (((first,), applications),) = auto(target, rule)
+    assert applications is None and len(first.sssr) == 1
+    (((last,), applications),) = auto(first, rule)
+    assert applications is None and not last.sssr
     assert (
         len(
             list(
@@ -291,7 +293,7 @@ def test_small_cap_keeps_a_single_and_reserves_one_grouped_slot():
     assert len(singles) == 1 and singles[0][1] is None
     limited = auto(linear(), limit=2)
     assert len(limited) == 2 and limited[0][1] is None
-    assert limited[1][1]["applications"] == 3
+    assert limited[1][1] == 3
 
 
 def test_stereo_fallback_preserves_normal_outcomes():
@@ -301,79 +303,65 @@ def test_stereo_fallback_preserves_normal_outcomes():
     assert singles and auto(target, rule) == [(p, None) for p in singles]
 
 
-def assert_history(reaction, count=3):
-    before, after = reaction.products[0], reaction.reactants[0]
-    history = reaction.meta["rma"]
-    assert history["applications"] == len(history["sites"]) == count
-    for site in history["sites"]:
-        for a, b, old in site["broken"]:
-            assert int(before.bond(a, b)) == old and not after.has_bond(a, b)
-        for a, b, new in site["formed"]:
-            assert int(after.bond(a, b)) == new and not before.has_atom(b)
-        for a, b, old, new in site["modified"]:
-            assert int(before.bond(a, b)) == old and int(after.bond(a, b)) == new
+def assert_count(reaction, count=3):
+    assert "rma" not in reaction.meta
+    assert reaction.meta["rma_applications"] == count
+    # Each opening breaks one ring bond in retro, hence forms one in synthesis.
+    assert sum(b.order is None for _, _, b in reaction.compose().bonds()) == count
 
 
-def test_grouped_step_history_survives_route_roundtrip_and_remap():
+def test_grouped_step_count_survives_route_roundtrip_and_remap():
     tree = tree_for(linear(), "auto")
     tree._expand_node(1)
-    winner = next(i for i in tree.children[1] if tree.nodes[i].rma)
+    winner = next(i for i in tree.children[1] if tree.nodes[i].rma_applications)
     route = Route.from_tree(tree, winner)
     assert len(route.steps) == 1
-    assert_history(route.steps[0].reaction)
-    exported = route.to_json()
-    exported["children"][0]["meta"]["rma"]["sites"][0]["broken"].clear()
-    assert route.steps[0].reaction.meta["rma"]["sites"][0]["broken"]
-    assert route.steps[0].reaction.meta["rma"] is not tree.nodes[winner].rma
+    assert_count(route.steps[0].reaction)
     for reconcile in (False, True):
         saved = json.loads(json.dumps(route.to_json(reconcile_atom_mapping=reconcile)))
-        assert_history(Route.from_json(saved).steps[0].reaction)
-    result = build_route_cgr({0: route.reactions_dict}, 0)
-    graph = result.cgr
+        assert_count(Route.from_json(saved).steps[0].reaction)
+    graph = route.route_cgr()
     assert not hasattr(graph, "route_stereo_steps")
-    assert set(graph.route_rma_steps) == {0}
+    assert graph.route_rma_steps == {0: 3}
     shifted = graph.remap({n: n + 100 for n in graph}, copy=True)
     recovered = reactions_from_route_cgr(shifted)[0]
     assert min(recovered.products[0]) > 100
-    assert_history(recovered)
-    assert_history(route.steps[0].reaction)
-    a, b, _ = graph.route_rma_steps[0]["sites"][0]["broken"][0]
-    graph.delete_bond(a, b)
-    with pytest.raises(ValueError, match="Missing RMA bond"):
-        reactions_from_route_cgr(graph)
+    assert_count(recovered)
+    assert_count(route.steps[0].reaction)
 
 
 def test_grouped_step_reconstructs_when_a_furan_is_reopened():
     middle = linear(2)
     outcomes = auto(middle)
-    (opened,), history = outcomes[-1]
+    (opened,), applications = outcomes[-1]
     (reopened,), _ = outcomes[0]
-    grouped = Reaction([opened], [middle], meta={"rma": history})
+    grouped = Reaction([opened], [middle], meta={"rma_applications": applications})
     later = Reaction([middle], [reopened])
     route = Route(steps=(Step(grouped, middle), Step(later, reopened)))
     restored = reactions_from_route_cgr(route.route_cgr())
-    assert_history(restored[0], count=2)
+    assert_count(restored[0], count=2)
     assert restored[1].products[0] == reopened
 
-    # A reduced graph no longer contains the bond made by the grouped step.
-    with pytest.raises(ValueError, match="Missing RMA bond"):
-        reactions_from_route_cgr(route.route_cgr(preserve_transient_bonds=False))
+    reduced = route.route_cgr(preserve_transient_bonds=False)
+    assert len(list(reduced.bonds())) < len(list(route.route_cgr().bonds()))
 
 
 def test_reconciled_grouped_export_preserves_pyrrole_hydrogen():
     target = mol_from_smiles("Cc1ccc(CCc2ccc(Cc3ccc[nH]3)o2)o1", clean2d=False)
-    (opened,), history = auto(target)[-1]
-    step = Step(Reaction([opened], [target], meta={"rma": history}), target)
+    (opened,), applications = auto(target)[-1]
+    step = Step(
+        Reaction([opened], [target], meta={"rma_applications": applications}), target
+    )
     data = Route(steps=(step,)).to_json(reconcile_atom_mapping=True)
     restored = Route.from_json(data)
     assert restored.target == target
-    assert_history(restored.steps[0].reaction, count=2)
+    assert_count(restored.steps[0].reaction, count=2)
 
 
 def test_remapping_mixed_route_keeps_rma_out_of_stereo_snapshots():
     middle = linear(2)
-    (opened,), history = auto(middle)[-1]
-    grouped = Reaction([opened], [middle], meta={"rma": history})
+    (opened,), applications = auto(middle)[-1]
+    grouped = Reaction([opened], [middle], meta={"rma_applications": applications})
     chiral = smiles("[CH3:140][C@H:141]([F:142])[OH:143]")
     product = smiles("[CH3:140][C@@H:141]([F:142])[OH:143]")
     reaction = Reaction([middle, chiral], [product])
@@ -381,30 +369,44 @@ def test_remapping_mixed_route_keeps_rma_out_of_stereo_snapshots():
     shifted = graph.copy()
     shifted.remap({n: n + 200 for n in graph})
     restored = reactions_from_route_cgr(shifted)
-    assert_history(restored[0], count=2)
+    assert_count(restored[0], count=2)
     assert restored[1].products[0] == product
-    assert set(shifted.route_rma_steps) == {0}
+    assert shifted.route_rma_steps == {0: 2}
     assert all(
-        "rma" not in entry["metadata"] for entry in shifted.route_stereo_steps.values()
+        "rma_applications" not in entry["metadata"]
+        for entry in shifted.route_stereo_steps.values()
     )
-    assert_history(reactions_from_route_cgr(graph)[0], count=2)
+    assert_count(reactions_from_route_cgr(graph)[0], count=2)
 
 
-def test_mapped_reader_rebases_site_history():
+def test_legacy_grouped_metadata_is_read_as_a_count():
     target = linear()
     target.remap({n: n + 500 for n in target})
     tree = tree_for(target, "auto")
     tree._expand_node(1)
-    winner = next(i for i in tree.children[1] if tree.nodes[i].rma)
+    winner = next(i for i in tree.children[1] if tree.nodes[i].rma_applications)
     route = Route.from_tree(tree, winner)
-    restored, _ = read_stereo_route(route.to_json())
-    assert_history(restored.steps[0].reaction)
+    data = route.to_json()
+    metadata = data["children"][0]["meta"]
+    metadata["rma"] = {
+        "applications": metadata.pop("rma_applications"),
+        "sites": [{}, {}, {}],
+    }
+    mapped, _ = read_stereo_route(data)
+    legacy = route.steps[0].reaction.meta
+    del legacy["rma_applications"]
+    legacy["rma"] = metadata["rma"]
+    for restored in (Route.from_json(data), mapped, pickle.loads(pickle.dumps(route))):
+        assert_count(restored.steps[0].reaction)
+        assert "rma" not in restored.to_json()["children"][0]["meta"]
+        assert restored.route_cgr().route_rma_steps == {0: 3}
+    assert "rma" in metadata
 
 
 def test_grouped_step_reconciles_reused_oxygen_id():
     # A later step uses one of the local oxygen IDs for chlorine.
     middle = linear(2)
-    (opened,), history = auto(middle)[-1]
+    (opened,), applications = auto(middle)[-1]
     chlorine = min(set(opened) - set(middle))
     target = middle.copy()
     target.add_atom("Cl", n=chlorine)
@@ -413,13 +415,16 @@ def test_grouped_step_reconciles_reused_oxygen_id():
     target.fix_structure()
     route = Route(
         steps=(
-            Step(Reaction([opened], [middle], meta={"rma": history}), middle),
+            Step(
+                Reaction([opened], [middle], meta={"rma_applications": applications}),
+                middle,
+            ),
             Step(Reaction([middle, smiles(f"[ClH:{chlorine}]")], [target]), target),
         )
     )
     restored = Route.from_json(route.to_json(reconcile_atom_mapping=True))
-    assert_history(restored.steps[0].reaction, count=2)
-    assert_history(route.steps[0].reaction, count=2)
+    assert_count(restored.steps[0].reaction, count=2)
+    assert_count(route.steps[0].reaction, count=2)
 
 
 def test_two_symmetric_grouped_branches_keep_separate_maps():
@@ -444,15 +449,15 @@ def test_two_symmetric_grouped_branches_keep_separate_maps():
     )
     for _ in range(2):
         tree._expand_node(node)
-        node = next(i for i in tree.children[node] if tree.nodes[i].rma)
+        node = next(i for i in tree.children[node] if tree.nodes[i].rma_applications)
     route = Route.from_tree(tree, node)
     assert route.solved
     sidecar = make_json({node: route.reactions_dict}, tree=tree)[node]
     for data in (route.to_json(), route.to_json(reconcile_atom_mapping=True), sidecar):
         restored = Route.from_json(data)
-        groups = [s for s in restored.steps if "rma" in s.reaction.meta]
+        groups = [s for s in restored.steps if "rma_applications" in s.reaction.meta]
         assert len(groups) == len({s.origin.tree_node_id for s in groups}) == 2
         left, right = (s.reaction.reactants[0] for s in groups)
         assert left == right and set(left).isdisjoint(right)
         for step in groups:
-            assert_history(step.reaction, count=2)
+            assert_count(step.reaction, count=2)

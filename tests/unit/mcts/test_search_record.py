@@ -147,6 +147,29 @@ def test_the_record_carries_the_graph_and_no_routes(searched, tmp_path):
     )
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_record_keeps_only_the_grouped_application_count(tmp_path, legacy):
+    tree = build_tree().run()
+    winner = tree.winning_nodes[0]
+    node = tree.nodes[winner]
+    if legacy:
+        # State of a node unpickled from the mapped-history implementation.
+        del node.rma_applications
+        node.rma = {"applications": 3, "sites": [{}, {}, {}]}
+    else:
+        node.rma_applications = 3
+
+    path = write_search_record(tree, tmp_path / "tree.json")
+    nodes = json.loads(path.read_text())["nodes"]
+    assert all("rma" not in entry for entry in nodes)
+    assert [n["id"] for n in nodes if "rma_applications" in n] == [winner]
+    record = read_search_record(path)
+    assert record.nodes[winner].rma_applications == 3
+    step = Route.from_tree(record, winner).steps[0]
+    assert step.reaction.meta["rma_applications"] == 3
+    assert "rma" not in step.reaction.meta
+
+
 def test_two_equal_precursors_come_back_as_two(tmp_path):
     tree = twin_tree()
     record = read_search_record(write_search_record(tree, tmp_path / "twins.json"))

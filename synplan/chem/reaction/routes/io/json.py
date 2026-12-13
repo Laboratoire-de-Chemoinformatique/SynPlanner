@@ -1,7 +1,6 @@
 import json
 import logging
 from collections import defaultdict, deque
-from copy import deepcopy
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -449,14 +448,14 @@ def _make_json_v1(
             reaction = _steps[step_id]
             extra = {}
             metadata = dict(reaction.meta)
+            if metadata:
+                extra["meta"] = metadata
             if _meta and step_id in _meta:
                 fields = dict(_meta[step_id])
                 metadata.update(fields.pop("meta", {}))
                 extra.update(fields)
-            if "rma" in metadata:
-                metadata["rma"] = deepcopy(metadata["rma"])
-            if metadata:
-                extra["meta"] = metadata
+                if metadata:
+                    extra["meta"] = metadata
             return mapped_smiles(reaction), extra
 
         # Build route tree and store
@@ -464,6 +463,7 @@ def _make_json_v1(
         if tree_node is not None and tree is not None:
             assessed_route = getattr(tree, "assessed_routes", {}).get(route_id)
             if assessed_route is not None and assessed_route.assessment is not None:
+                from copy import deepcopy
                 from dataclasses import asdict
 
                 from synplan.chem.reaction.routes.route import Route

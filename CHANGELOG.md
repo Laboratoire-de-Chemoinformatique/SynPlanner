@@ -13,9 +13,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   disconnections and one combined opening of independent rings that preserve
   the carbon skeleton. Each backbone cut remains a separate search decision.
   Existing `false` and `true` settings generate the same rule outcomes as before.
-- Grouped openings record the application count and mapped bond edits for
-  each site in reaction metadata. Route exports keep the histories of identical
-  intermediates on separate branches distinct.
+- Grouped openings record the number of sites in `meta.rma_applications`.
+  Route exports keep identical intermediates on separate branches distinct.
 
 ### Fixed
 

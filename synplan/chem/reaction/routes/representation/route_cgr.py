@@ -1,5 +1,4 @@
 import logging
-from copy import deepcopy
 from typing import TYPE_CHECKING
 
 from chython.containers import CGRContainer, MoleculeContainer, ReactionContainer
@@ -22,7 +21,6 @@ from synplan.chem.reaction.routes.representation.stereo import (
     remap_source_cgr,
     snapshot,
 )
-from synplan.chem.reaction.site_history import remap_rma
 from synplan.chem.stereo import has_stereo
 
 if TYPE_CHECKING:
@@ -507,11 +505,10 @@ class _Fold:
 
     def __init__(self, reactions, return_reactions_dict: bool):
         self.cgrs = [reaction.compose() for reaction in reactions]
-        # Histories are keyed by reaction index, like reactions_dict.
         self.rma_steps = {
-            i: deepcopy(r.meta["rma"])
+            i: r.meta["rma_applications"]
             for i, r in enumerate(reactions)
-            if "rma" in r.meta
+            if "rma_applications" in r.meta
         }
         self.stereo_sources = {}
         self.preserve_stereo = any(
@@ -520,7 +517,7 @@ class _Fold:
         if self.preserve_stereo:
             for cgr, reaction in zip(self.cgrs, reactions):
                 cgr._stereo_source = reaction.copy()
-                cgr._stereo_source.meta.pop("rma", None)
+                cgr._stereo_source.meta.pop("rma_applications", None)
         # Depth is kept for route interpretation; step order preserves exact
         # chronological route identity for hashing.
         self.route_orders = _route_order_depths(reactions)
@@ -543,9 +540,7 @@ class _Fold:
         self.keep(last, self.accum)
 
     def remap(self, step, cgr, mapping, *, copy=True):
-        """Apply the same map to the step graph and any recorded site edits."""
-        if step in self.rma_steps:
-            self.rma_steps[step] = remap_rma(self.rma_steps[step], mapping)
+        """Keep the original reaction participants aligned with the step graph."""
         if self.reactions_dict is not None and self.rma_steps:
             reaction = self.reactions_dict[step]
             for molecule in reaction.molecules():
@@ -577,11 +572,7 @@ class _Fold:
     def keep(self, step: int, cgr) -> None:
         """Hold the step's reaction, when the caller asked for them."""
 
-        if self.reactions_dict is None:
-            return
-        if step in self.rma_steps:
-            self.reactions_dict[step].meta["rma"] = deepcopy(self.rma_steps[step])
-        if not self.rma_steps:
+        if self.reactions_dict is not None and not self.rma_steps:
             self.reactions_dict[step] = (
                 cgr._stereo_source.copy()
                 if self.preserve_stereo

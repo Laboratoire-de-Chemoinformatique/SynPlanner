@@ -4,7 +4,6 @@ import json
 import logging
 from collections import deque
 from collections.abc import Iterator, Mapping
-from copy import deepcopy
 from dataclasses import dataclass, field, fields
 from hashlib import sha256
 from itertools import pairwise
@@ -24,7 +23,6 @@ from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reactio
 from synplan.chem.reaction.multiapplication import apply_auto_rule
 from synplan.chem.reaction.routes.route import Route
 from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
-from synplan.chem.reaction.site_history import RMAHistory, remap_rma
 from synplan.chem.stereo import (
     StereoObligations,
     UnresolvedStereo,
@@ -571,8 +569,10 @@ class Tree:
                     diagnostics=diagnostics,
                 )
                 outcomes = ((products, None) for products in products_iter)
-            for products, rma in outcomes:
-                if self._add_child_if_new(context, products, candidate, rma=rma):
+            for products, count in outcomes:
+                if self._add_child_if_new(
+                    context, products, candidate, rma_applications=count
+                ):
                     rule_produced = True
                     expanded = True
             for diagnostic in diagnostics:
@@ -660,7 +660,7 @@ class Tree:
         products,
         candidate: _RuleCandidate,
         *,
-        rma: RMAHistory | None = None,
+        rma_applications: int | None = None,
     ) -> bool:
         """Add a child node if the generated products form a new valid state."""
 
@@ -674,7 +674,7 @@ class Tree:
         rule_source = candidate.rule_source
 
         products = [m.copy() for m in products]
-        if rma is not None:
+        if rma_applications is not None:
             # A local patch allocates above the current fragment's largest ID.
             # Its siblings can already own those numbers, even for the same element.
             last_id = max(
@@ -686,7 +686,6 @@ class Tree:
             if added and min(added) <= last_id:
                 mapping = {n: last_id + i for i, n in enumerate(sorted(added), 1)}
                 products[0].remap(mapping)
-                rma = remap_rma(rma, mapping)
         if self.config.stereo_mode == "off":
             for molecule in products:
                 molecule.clean_stereo()
@@ -875,7 +874,7 @@ class Tree:
             stereo_evidence=tuple(evidence),
             stereo_history=history,
             forward_prediction=forward_prediction,
-            rma=rma,
+            rma_applications=rma_applications,
         )
 
         for np in new_precursor:
@@ -1255,11 +1254,7 @@ class Tree:
                 [x.molecule for x in after.new_precursors],
                 [before.curr_precursor.molecule],
                 meta={
-                    **(
-                        {"rma": deepcopy(after.rma)}
-                        if getattr(after, "rma", None)
-                        else {}
-                    ),
+                    **after.rma_metadata(),
                     "stereo_events": list(after.stereo_events),
                     "stereo_obligations": list(after.stereo_obligations.local)
                     if after.stereo_obligations is not before.stereo_obligations

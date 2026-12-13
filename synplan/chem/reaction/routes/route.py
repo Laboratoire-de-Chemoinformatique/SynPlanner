@@ -19,6 +19,7 @@ from synplan.chem.building_blocks import (
     BuildingBlockCatalogue,
 )
 from synplan.chem.reaction.routes.io.json import read_route_tree, route_tree
+from synplan.chem.reaction.routes.io.metadata import restore_rma_count
 from synplan.chem.reaction.routes.representation.route_cgr import build_route_cgr
 from synplan.chem.reaction.routes.traversal import (
     linearise,
@@ -131,6 +132,10 @@ class Step:
     def __post_init__(self) -> None:
         if not any(self.product is mol for mol in self.reaction.products):
             raise ValueError(f"{self.product} is not a product of {self.reaction}")
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        restore_rma_count(self.reaction.meta)
 
     def __repr__(self) -> str:
         return f"<Step {self.reaction}>"
@@ -744,8 +749,6 @@ class Route:
             step = self.steps[index]
             extra: dict[str, Any] = {}
             metadata = dict(step.reaction.meta)
-            if "rma" in metadata:
-                metadata["rma"] = deepcopy(reactions[index].meta["rma"])
             if step.forward_prediction is not None:
                 metadata["forward_prediction"] = deepcopy(step.forward_prediction)
             if metadata:

@@ -13,7 +13,6 @@ from chython.exceptions import InvalidAromaticRing
 
 from synplan.chem.mapping import MappingBudgetExceeded, mapping_budget
 from synplan.chem.reaction.reactor import CanonicalRetroReactor, apply_reaction_rule
-from synplan.chem.reaction.site_history import RMAHistory, SiteEdits
 from synplan.chem.stereo import has_stereo, has_stereo_groups
 
 
@@ -43,8 +42,8 @@ def _candidate(molecule, rule) -> bool:
 
 def _opening(
     before: MoleculeContainer, after: MoleculeContainer
-) -> tuple[frozenset[int], SiteEdits] | None:
-    """Return the reaction center and mapped edits for a valid opening, else None.
+) -> frozenset[int] | None:
+    """Return the reaction center for a valid opening, else None.
 
     Opening one ring removes one independent cycle and preserves C–C
     connectivity. Bond orders can change as the ring loses aromaticity.
@@ -70,18 +69,13 @@ def _opening(
         or not old[edge].in_ring
     ):
         return None
-    added = sorted(new.keys() - old.keys())
+    added = new.keys() - old.keys()
     if any(
         after.atom(a).atomic_number == after.atom(b).atomic_number == 6
         for a, b in added
     ):
         return None
-    modified = sorted(k for k in old.keys() & new.keys() if int(old[k]) != int(new[k]))
-    edits: SiteEdits = {
-        "broken": [[*edge, int(old[edge])]],
-        "formed": [[*k, int(new[k])] for k in added],
-        "modified": [[*k, int(old[k]), int(new[k])] for k in modified],
-    }
+    modified = [k for k in old.keys() & new.keys() if int(old[k]) != int(new[k])]
     center = frozenset(
         n for k in [edge, *added, *modified] for n in k if before.has_atom(n)
     )
@@ -95,7 +89,7 @@ def _opening(
             or (n not in center and atom.implicit_hydrogens != other.implicit_hydrogens)
         ):
             return None
-    return center, edits
+    return center
 
 
 @dataclass
@@ -112,23 +106,18 @@ class _Site:
 
 
 def _combine(molecule, rule, sites):
-    """Replay the original matches in order and collect each site's bond edits.
+    """Replay the original matches, verifying each reaction center.
 
     An opening can invalidate another match or expose a new one. Recheck the
     remaining matches and leave newly exposed sites for a later search step.
     """
-    history = []
     current = molecule
     for site in sites:
         product = rule.apply_at(current, site.mapping, recheck=current is not molecule)
-        if product is None:
+        if product is None or _opening(current, product) != site.center:
             return None
-        change = _opening(current, product)
-        if change is None or change[0] != site.center:
-            return None
-        history.append(change[1])
         current = product
-    return current, {"applications": len(history), "sites": history}
+    return current
 
 
 def _grouped(molecule, rule, sites):
@@ -147,8 +136,8 @@ def _grouped(molecule, rule, sites):
     forward = _combine(molecule, rule, sites)
     if forward is not None:
         backward = _combine(molecule, rule, reversed(sites))
-        if backward is not None and str(forward[0]) == str(backward[0]):
-            return forward
+        if backward is not None and str(forward) == str(backward):
+            return forward, len(sites)
     return None
 
 
@@ -159,11 +148,11 @@ def apply_auto_rule(
     limit: int,
     max_mapping_work: int,
     diagnostics: list[dict],
-) -> Iterator[tuple[list[MoleculeContainer], RMAHistory | None]]:
-    """Yield (precursors, history) pairs for one priority rule on one parent.
+) -> Iterator[tuple[list[MoleculeContainer], int | None]]:
+    """Yield (precursors, application count) pairs for one rule on one parent.
 
-    Single applications have no history. At most one grouped outcome carries
-    the mapped edits for all original sites in retrosynthetic application order.
+    Single applications yield a count of None. Only the grouped opening
+    carries the number of independent sites opened in that search step.
 
     For example, three furans in a symmetric linear oligomer can give six
     mappings of rule C and two distinct single-site products. Retain all
@@ -202,11 +191,10 @@ def apply_auto_rule(
                         del singles[max(singles)]
                 if not can_group:
                     continue
-                change = _opening(molecule, product)
-                if change is None:
+                center = _opening(molecule, product)
+                if center is None:
                     can_group = False
                     continue
-                center, _ = change
                 # Opposite orientations can open the same ring. Conflicting
                 # products at one site require separate search decisions.
                 prior = sites.setdefault(center, _Site(mapping, center, key))

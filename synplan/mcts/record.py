@@ -170,6 +170,7 @@ def write_search_record(
             "stereo_history": node.stereo_history,
             "stereo_summary": getattr(node, "stereo_summary", None),
             "forward_prediction": node.forward_prediction,
+            **node.rma_metadata(),
             "selected_stock": [
                 p.molecule.meta.get("selected_stock") for p in node.new_precursors
             ],
@@ -305,6 +306,7 @@ def read_search_record(file_path: str | PathLike[str]) -> SearchRecord:
             stereo_evidence=entry.get("stereo_evidence", ()),
             stereo_history=entry.get("stereo_history", ""),
             forward_prediction=entry.get("forward_prediction"),
+            rma_applications=entry.get("rma_applications"),
         )
         if entry.get("stereo_summary"):
             nodes[node_id].stereo_summary = entry["stereo_summary"]
