@@ -20,7 +20,6 @@ from synplan.chem.building_blocks import (
 )
 from synplan.chem.precursor import Precursor
 from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
-from synplan.chem.reaction.multiapplication import apply_auto_rule
 from synplan.chem.reaction.routes.route import Route
 from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
 from synplan.chem.stereo import (
@@ -505,14 +504,6 @@ class Tree:
 
         return target_node
 
-    def _record_diagnostic(self, diagnostic: dict) -> None:
-        if diagnostic.get("reason") == "mapping_budget_exceeded":
-            self.mapping_diagnostics.append(diagnostic)
-            self.stats.mapping_budget_exhaustions += 1
-        else:
-            self.stereo_diagnostics.append(diagnostic)
-            self.stats.stereo_incomplete_assessments += 1
-
     def _expand_node(self, node_id: int) -> None:
         """Expands the node by generating new precursors using the policy function.
 
@@ -543,40 +534,30 @@ class Tree:
                 break
             self._increment_rule_stats(candidate.rule_source, tried=1)
             rule_produced = False
-            diagnostics = []
-            molecule = curr_node.curr_precursor.molecule
             mode = (
-                self.config.priority_rule_multiapplication
-                if candidate.rule_source != POLICY_SOURCE_NAME
-                else False
+                candidate.rule_source != POLICY_SOURCE_NAME
+                and self.config.priority_rule_multiapplication
             )
-            if mode == "auto" and self.config.direction == "retro":
-                outcomes = apply_auto_rule(
-                    molecule,
-                    candidate.rule,
-                    limit=self.config.max_reaction_outcomes,
-                    max_mapping_work=self.config.max_mapping_work,
-                    diagnostics=diagnostics,
-                )
-            else:
-                products_iter = apply_reaction_rule(
-                    molecule,
-                    candidate.rule,
-                    top_reactions_num=self.config.max_reaction_outcomes,
-                    multirule=mode is True,
-                    rm_dup=mode is True,
-                    max_mapping_work=self.config.max_mapping_work,
-                    diagnostics=diagnostics,
-                )
-                outcomes = ((products, None) for products in products_iter)
-            for products, count in outcomes:
+            if mode == "auto" and self.config.direction != "retro":
+                mode = False
+            diagnostics = []
+            for products, count in apply_reaction_rule(
+                curr_node.curr_precursor.molecule,
+                candidate.rule,
+                top_reactions_num=self.config.max_reaction_outcomes,
+                multirule=mode,
+                rm_dup=mode is True,
+                max_mapping_work=self.config.max_mapping_work,
+                diagnostics=diagnostics,
+                with_counts=True,
+            ):
                 if self._add_child_if_new(
                     context, products, candidate, rma_applications=count
                 ):
                     rule_produced = True
                     expanded = True
             for diagnostic in diagnostics:
-                self._record_diagnostic(
+                self.mapping_diagnostics.append(
                     {
                         "node": node_id,
                         "rule_key": self._make_rule_key(
@@ -585,6 +566,7 @@ class Tree:
                         **diagnostic,
                     }
                 )
+                self.stats.mapping_budget_exhaustions += 1
 
             if rule_produced:
                 self._increment_rule_stats(candidate.rule_source, succeeded=1)
@@ -593,7 +575,8 @@ class Tree:
         for diagnostic in curr_node.curr_precursor.molecule.meta.pop(
             "query_assessment_diagnostics", ()
         ):
-            self._record_diagnostic({"node": node_id, **diagnostic})
+            self.mapping_diagnostics.append({"node": node_id, **diagnostic})
+            self.stats.mapping_budget_exhaustions += 1
         self.stats.expansion_calls += 1
         if expanded:
             self.stats.expansion_successes += 1
@@ -826,7 +809,7 @@ class Tree:
         # Pruning must retain path obligations and stereo operation provenance.
         for precursor in new_precursor:
             for diagnostic in precursor.stock_diagnostics:
-                self._record_diagnostic(
+                self.stereo_diagnostics.append(
                     {
                         "node": node_id,
                         "rule_key": rule_key,
@@ -834,6 +817,7 @@ class Tree:
                         **diagnostic,
                     }
                 )
+                self.stats.stereo_incomplete_assessments += 1
         # State comparison is linear in explicitly stored records, never in all
         # possible stereoisomer assignments.
         history = curr_node.stereo_history

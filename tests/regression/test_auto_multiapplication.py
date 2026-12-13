@@ -9,7 +9,6 @@ from pydantic import ValidationError
 
 from synplan.chem.mapping import BoundedQuery, MappingBudgetExceeded
 from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
-from synplan.chem.reaction.multiapplication import apply_auto_rule
 from synplan.chem.reaction.routes.io.json import make_json
 from synplan.chem.reaction.routes.representation.deconvolution import (
     reactions_from_route_cgr,
@@ -44,10 +43,12 @@ def reactor(smarts):
 
 def auto(molecule, smarts=C, limit=5, budget=100_000, diagnostics=None):
     return list(
-        apply_auto_rule(
+        apply_reaction_rule(
             molecule,
             reactor(smarts),
-            limit=limit,
+            multirule="auto",
+            with_counts=True,
+            top_reactions_num=limit,
             max_mapping_work=budget,
             diagnostics=[] if diagnostics is None else diagnostics,
         )
@@ -94,6 +95,16 @@ def test_config_roundtrip(tmp_path):
         assert TreeConfig.from_yaml(path).priority_rule_multiapplication == mode
     with pytest.raises(ValidationError):
         TreeConfig(priority_rule_multiapplication="sometimes")
+
+
+@pytest.mark.parametrize("mode", [False, True, "auto"])
+def test_application_counts_are_opt_in(mode):
+    target, rule = linear(), reactor(C)
+    products = list(apply_reaction_rule(target, rule, multirule=mode))
+    counted = list(apply_reaction_rule(target, rule, multirule=mode, with_counts=True))
+    assert products and all(isinstance(group, list) for group in products)
+    assert products == [group for group, _ in counted]
+    assert [n for _, n in counted if n is not None] == ([3] if mode == "auto" else [])
 
 
 @pytest.mark.parametrize(("mode", "count"), [(False, 2), (True, 5), ("auto", 3)])
@@ -242,13 +253,11 @@ def test_ambiguous_regioisomers_are_never_combined(filter_matches):
         automorphism_filter=filter_matches,
     )
     expected = list(apply_reaction_rule(target, rule))
-    actual = list(
-        apply_auto_rule(target, rule, limit=5, max_mapping_work=100_000, diagnostics=[])
-    )
+    actual = list(apply_reaction_rule(target, rule, multirule="auto", with_counts=True))
     assert expected and actual == [(ps, None) for ps in expected]
 
 
-def test_incomplete_validation_suppresses_grouped_result(monkeypatch):
+def test_incomplete_validation_suppresses_grouped_result(monkeypatch, caplog):
     original = BoundedQuery.get_mapping
 
     def fail_on_replay(*args, **kwargs):
@@ -263,6 +272,10 @@ def test_incomplete_validation_suppresses_grouped_result(monkeypatch):
     assert diagnostics == [
         {"reason": "mapping_budget_exceeded", "detail": "validation"}
     ]
+
+    # A caller can stop after the first valid single.
+    next(apply_reaction_rule(linear(), reactor(C), multirule="auto"))
+    assert "Incomplete rule application: validation" in caplog.text
 
     tree = tree_for(linear(), "auto")
     tree._expand_node(1)

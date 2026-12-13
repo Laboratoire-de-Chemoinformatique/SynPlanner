@@ -4,7 +4,7 @@ rules."""
 import logging
 from collections.abc import Iterator
 from copy import copy, deepcopy
-from typing import Any
+from typing import Any, Literal
 
 from chython.containers import MoleculeContainer, ReactionContainer, SynthonContainer
 from chython.exceptions import InvalidAromaticRing
@@ -16,6 +16,7 @@ from synplan.chem.mapping import (
     bounded_query,
     mapping_budget,
 )
+from synplan.chem.reaction.multiapplication import is_candidate_rule, iter_ring_openings
 from synplan.chem.stereo import (
     assert_stereo_preserved,
     assign_stereo,
@@ -185,12 +186,14 @@ def apply_reaction_rule(
     sort_reactions: bool = False,
     top_reactions_num: int = 5,
     rebuild_with_cgr: bool = False,
-    multirule: bool = False,
+    multirule: bool | Literal["auto"] = False,
     rm_dup: bool = False,
     co_reactants: tuple[MoleculeContainer, ...] = (),
     max_mapping_work: int = 100_000,
     diagnostics: list[dict] | None = None,
-) -> Iterator[list[MoleculeContainer,]]:
+    *,
+    with_counts: bool = False,
+) -> Iterator[list[MoleculeContainer] | tuple[list[MoleculeContainer], int | None]]:
     """Applies a reaction rule to a given molecule.
 
     The yielded precursors are always in canonical form — either
@@ -221,6 +224,9 @@ def apply_reaction_rule(
         reactants in a BFS-style loop until no new reactant set is produced.
         Used for priority rules that should iterate (e.g. strip every protective
         group of a given kind from a fully-protected substrate).
+        "auto" keeps single outcomes and attempts one grouped outcome for
+        independent ring openings. Other rules and applications with extra
+        reactants or CGR rebuilding use single application.
     :param rm_dup: If True, removes duplicate reactant sets from yielded outputs
         using a canonical-SMILES dedup key. Recommended whenever ``multirule``
         is set.
@@ -233,7 +239,9 @@ def apply_reaction_rule(
         given. No caller supplies it today — in particular
         :class:`~synplan.mcts.tree.Tree` expands without it, so a
         ``direction="forward"`` search runs unimolecular rules only.
-    :return: An iterator yielding the products of reaction rule application.
+    :param with_counts: Yield ``(products, count)`` pairs. Only grouped openings
+        have a count. Other outcomes use ``None``.
+    :return: An iterator yielding product lists by default.
     :raises TypeError: if ``molecule`` carries synthon labels.
         ``QueryElement.__eq__`` never consults ``_label``, so a plain reactor
         matches a labelled synthon and emits unlabelled products — the labels
@@ -241,6 +249,24 @@ def apply_reaction_rule(
         the labels or stop, not expand it here.
     """
     _validate_reactor_input(molecule)
+
+    if multirule == "auto":
+        if (
+            not co_reactants
+            and not rebuild_with_cgr
+            and isinstance(reaction_rule, CanonicalRetroReactor)
+            and is_candidate_rule(molecule, reaction_rule)
+        ):
+            for products, count in iter_ring_openings(
+                molecule,
+                reaction_rule,
+                limit=top_reactions_num,
+                max_mapping_work=max_mapping_work,
+                diagnostics=diagnostics,
+            ):
+                yield (products, count) if with_counts else products
+            return
+        multirule = False
 
     work_budget = MappingBudget(max_mapping_work)
     if isinstance(reaction_rule, Reactor) and not isinstance(
@@ -358,7 +384,7 @@ def apply_reaction_rule(
                 if rm_dup:
                     seen_reactants.add(reactants_key)
                 _warn_if_not_canonical(merged_reactants)
-                yield merged_reactants
+                yield (merged_reactants, None) if with_counts else merged_reactants
 
                 if multirule and reactants_key not in expanded_keys:
                     expanded_keys.add(reactants_key)

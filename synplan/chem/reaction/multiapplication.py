@@ -4,6 +4,7 @@ Only carbon–heteroatom ring openings that preserve carbon–carbon connectivit
 are eligible. Each match is checked on the molecule before grouping sites.
 """
 
+import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -11,17 +12,18 @@ from chython.containers import MoleculeContainer
 from chython.exceptions import InvalidAromaticRing
 
 from synplan.chem.mapping import MappingBudgetExceeded, mapping_budget
-from synplan.chem.reaction.reactor import CanonicalRetroReactor, apply_reaction_rule
 from synplan.chem.stereo import has_stereo, has_stereo_groups
+
+logger = logging.getLogger(__name__)
 
 
 def _bonds_by_atom_pair(graph):
     return {(min(a, b), max(a, b)): bond for a, b, bond in graph.bonds()}
 
 
-def _is_candidate_rule(molecule, rule) -> bool:
+def is_candidate_rule(molecule, rule) -> bool:
     """Screen one-to-one templates for a possible carbon–heteroatom cleavage."""
-    template = rule.single_template if isinstance(rule, CanonicalRetroReactor) else None
+    template = rule.single_template
     if template is None:
         return False
     left, right = template
@@ -147,13 +149,13 @@ def _try_combined_application(molecule, rule, sites):
     return None
 
 
-def apply_rule_with_auto_multiapplication(
+def iter_ring_openings(
     molecule: MoleculeContainer,
-    rule: CanonicalRetroReactor,
+    rule,
     *,
     limit: int,
     max_mapping_work: int,
-    diagnostics: list[dict],
+    diagnostics: list[dict] | None,
 ) -> Iterator[tuple[list[MoleculeContainer], int | None]]:
     """Yield (precursors, application count) pairs for one rule on one parent.
 
@@ -163,21 +165,9 @@ def apply_rule_with_auto_multiapplication(
     Symmetry can give identical single-site products at distinct centers.
     Keep each center for replay even when the product is already known.
 
-    Ineligible rules use ordinary single applications. If grouping fails,
-    keep the valid singles found so far. Discovery and replay share the
-    mapping budget. Exhaustion is recorded in ``diagnostics``.
+    Discovery and replay share the mapping budget. If grouping fails,
+    keep the valid singles found so far.
     """
-    if not _is_candidate_rule(molecule, rule):
-        for products in apply_reaction_rule(
-            molecule,
-            rule,
-            top_reactions_num=limit,
-            max_mapping_work=max_mapping_work,
-            diagnostics=diagnostics,
-        ):
-            yield products, None
-        return
-
     singles = {}
     sites = {}
     can_group = limit > 1
@@ -218,7 +208,12 @@ def apply_rule_with_auto_multiapplication(
                     molecule, rule, list(sites.values())
                 )
     except MappingBudgetExceeded as error:
-        diagnostics.append({"reason": "mapping_budget_exceeded", "detail": str(error)})
+        if diagnostics is None:
+            logger.warning("Incomplete rule application: %s", error)
+        else:
+            diagnostics.append(
+                {"reason": "mapping_budget_exceeded", "detail": str(error)}
+            )
     except (IndexError, InvalidAromaticRing, ValueError):
         # As in ordinary application, keep valid outcomes already collected.
         pass
@@ -243,7 +238,3 @@ def _limit_reaction_outcomes(singles, grouped, limit):
         yield [product], None
     if grouped is not None:
         yield [grouped[0]], grouped[1]
-
-
-# Keep existing planner and user imports working.
-apply_auto_rule = apply_rule_with_auto_multiapplication
