@@ -1,14 +1,20 @@
 """Memory limits and lifetime of the live pruning data."""
 
+import csv
+import json
 import pickle
+from weakref import ref
 
 import pytest
 from chython import smiles
-from test_continuation_reuse import DIAMOND, fixture_tree
+from test_continuation_reuse import DIAMOND, FixedValue, FixturePolicy, fixture_tree
 
 from synplan.chem.stereo import has_stereo_groups, stereo_requirements
+from synplan.mcts import search
 from synplan.mcts.config import TreeConfig
 from synplan.mcts.outcome_cache import RuleOutcomeCache, copy_molecule
+from synplan.mcts.record import read_search_record, write_search_record
+from synplan.mcts.tree import Tree
 
 
 def test_budget_round_trip_and_nonnegative():
@@ -84,3 +90,68 @@ def test_leaf_children_are_mutable_independent_and_addressable():
         assert children[3] == set()
         with pytest.raises(KeyError):
             children[400]
+
+
+def test_finalization_drops_only_search_state(tmp_path):
+    tree = fixture_tree(DIAMOND).run()
+    before = [route.to_json() for route in tree.routes()]
+    outcomes, index = ref(tree._outcome_cache), ref(tree._continuations)
+    counters = tree._outcome_cache.statistics()
+    tree._release_pruning()
+    assert outcomes() is index() is None
+    assert tree.to_stats_dict()["rule_outcome_cache"] == counters
+    assert [route.to_json() for route in tree.routes()] == before
+    restored = read_search_record(write_search_record(tree, tmp_path / "tree.json.gz"))
+    assert [route.to_json() for route in restored.routes()] == before
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_multiple_cli_targets_release_pruning_before_export(
+    tmp_path, monkeypatch, fail_first
+):
+    policy = FixturePolicy({8: [(4,)], 9: [(5,)]})
+    stock = {str(smiles("CCCC")), str(smiles("CCCCC"))}
+    monkeypatch.setattr(search, "load_building_blocks", lambda *a, **k: stock)
+    monkeypatch.setattr(search, "load_reaction_rules", lambda *a, **k: policy.rules)
+    monkeypatch.setattr(search, "load_policy_function", lambda *a, **k: policy)
+    monkeypatch.setattr(
+        search, "load_evaluation_function", lambda *a, **k: FixedValue()
+    )
+    monkeypatch.setattr(search, "routes_report_html", lambda *a, **k: None)
+    indices = []
+    original = Tree.run
+
+    def observe(tree):
+        assert all(obj() is None for obj in indices)
+        indices.extend([ref(tree._continuations), ref(tree._outcome_cache)])
+        if fail_first and len(indices) == 2:
+            next(iter(tree))
+            raise RuntimeError("interrupted target")
+        return original(tree)
+
+    monkeypatch.setattr(Tree, "run", observe)
+    original_extract = search.extract_routes
+
+    def extract(tree):
+        assert all(obj() is None for obj in indices)
+        return original_extract(tree)
+
+    monkeypatch.setattr(search, "extract_routes", extract)
+    targets = tmp_path / "two.smi"
+    targets.write_text("CCCCCCCC\nCCCCCCCCC\n")
+    output = tmp_path / "results"
+    search.run_search(
+        targets_path=str(targets),
+        search_config=dict(enable_pruning=True, max_iterations=3, min_mol_size=0),
+        policy_config=None,
+        evaluation_config=None,
+        reaction_rules_path="unused",
+        building_blocks_path="unused",
+        results_root=str(output),
+        export_routes=True,
+    )
+    assert len(indices) == 4 and all(obj() is None for obj in indices)
+    with (output / "tree_search_stats.csv").open() as stream:
+        counts = [row["num_routes"] for row in csv.DictReader(stream)]
+        assert counts == (["1"] if fail_first else ["1", "1"])
+    assert len(json.loads((output / "extracted_routes.json").read_text())) == 2

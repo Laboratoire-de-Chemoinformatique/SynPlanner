@@ -348,6 +348,7 @@ class Tree:
             if sharing
             else None
         )
+        self._final_cache_stats = {}
         if self._continuations is not None:
             self._continuations.register(1, target_node)
 
@@ -461,6 +462,17 @@ class Tree:
                 self.stats.first_solution_time = round(self.curr_time, 4)
 
         return is_solved, last_node_id
+
+    def _release_pruning(self):
+        """Release per-target search data before the CLI exports a finished tree.
+
+        A Python caller can resume a search after run(), so the CLI owns this
+        transition. All provenance and statistics already live on the tree.
+        """
+        if self._outcome_cache is not None:
+            self._final_cache_stats = self._outcome_cache.statistics()
+        self._outcome_cache = None
+        self._continuations = None
 
     def time_limit_reached(self):
         """A null time limit disables only the wall-clock stopping condition."""
@@ -1729,6 +1741,11 @@ class Tree:
             "iterations_without_expansion": self.stats.iterations_without_expansion,
             "tree_rule_applications": self.stats.tree_rule_applications,
             "rule_outcome_cache_hits": self.stats.rule_outcome_cache_hits,
+            "rule_outcome_cache": (
+                self._outcome_cache.statistics()
+                if self._outcome_cache is not None
+                else dict(self._final_cache_stats)
+            ),
             "rollout_rule_applications": self.stats.rollout_rule_applications,
             "continuations_published": self.stats.continuations_published,
             "continuation_replay_attempts": self.stats.continuation_replay_attempts,

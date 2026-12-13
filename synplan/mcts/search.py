@@ -252,6 +252,7 @@ def run_search(
         "tree_rule_applications",
         "rollout_rule_applications",
         "rule_outcome_cache_hits",
+        "rule_outcome_cache",
         "continuations_published",
         "continuation_replay_attempts",
         "continuation_replay_successes",
@@ -397,7 +398,10 @@ def run_search(
                     tree.forward_metadata = {
                         k: v for k, v in forward_manifest.items() if k != "targets"
                     }
-                tree.run()
+                try:
+                    tree.run()
+                finally:
+                    tree._release_pruning()
 
             except ForwardValidationError:
                 raise
