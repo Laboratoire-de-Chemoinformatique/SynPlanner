@@ -6322,7 +6322,7 @@ wheels = [
 
 [[package]]
 name = "synplanner"
-version = "1.8.0"
+version = "1.8.2"
 source = { editable = "." }
 dependencies = [
     { name = "chython-synplan", extra = ["racer-default"] },

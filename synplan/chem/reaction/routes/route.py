@@ -725,7 +725,7 @@ class Route:
                     (
                         (len(atoms & frozenset(product)), earlier)
                         for earlier, product in products.items()
-                        if consumer is None or earlier < consumer
+                        if (consumer is None or earlier < consumer) and product == mol
                     ),
                     default=(0, None),
                 )

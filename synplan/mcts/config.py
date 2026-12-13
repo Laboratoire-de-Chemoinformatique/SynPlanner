@@ -71,11 +71,11 @@ class TreeConfig(BaseConfigModel):
         with the per-fragment multiplier in ``_add_child_if_new``, an
         N-fragment priority disconnect produces ``Node.prob = N`` and
         therefore dominates UCB sibling selection. Defaults to ``False``.
-    :param priority_rule_multiapplication: When ``True``, priority rules are
-        applied repeatedly to a single precursor until no further match is
-        possible (BFS to fixpoint), instead of stopping at the first match.
-        Useful for repeated motifs such as multi-site deprotections. Has no
-        effect on policy rules. Defaults to ``False``.
+    :param priority_rule_multiapplication: ``False`` (default) applies each
+        priority rule once per outcome. ``True`` repeats it on generated
+        precursors to a fixed point. In retrosynthesis, ``"auto"`` also
+        offers a single grouped outcome for independent, skeleton-preserving
+        ring openings. Policy rules always use single application.
     """
 
     # "retro" walks from the target down to `building_blocks`; "forward" grows a start material up
@@ -101,7 +101,7 @@ class TreeConfig(BaseConfigModel):
     stop_at_first: bool = False
     enable_pruning: bool = False
     use_priority: bool = False
-    priority_rule_multiapplication: bool = False
+    priority_rule_multiapplication: bool | Literal["auto"] = False
 
     # Off searches connectivity only; strict excludes unresolved stereo proposals.
     stereo_mode: Literal["proposal", "strict", "off"] = "proposal"

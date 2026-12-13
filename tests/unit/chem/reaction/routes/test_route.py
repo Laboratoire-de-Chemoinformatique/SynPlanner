@@ -259,6 +259,27 @@ def test_route_json_round_trip_survives_atom_mapping_reconciliation(solved_route
     assert isinstance(restored.route_cgr(), RouteCGRContainer)
 
 
+def test_reconciled_export_keeps_stock_leaf_with_reused_atom_map():
+    # The final HBr shares map 3 with a Br that left the earlier intermediate.
+    alkyne = read_smiles("[CH:1]#[CH:2]")
+    vinyl = read_smiles("[CH2:1]=[CH:2][Br:3]")
+    ethene = read_smiles("[CH2:1]=[CH2:2]")
+    target = read_smiles("[CH3:1][CH2:2][Br:3]")
+    route = Route(
+        steps=(
+            Step(Reaction([alkyne, read_smiles("[BrH:3]")], [vinyl]), vinyl),
+            Step(Reaction([vinyl], [ethene]), ethene),
+            Step(Reaction([ethene, read_smiles("[BrH:3]")], [target]), target),
+        )
+    )
+
+    restored = Route.from_json(route.to_json(reconcile_atom_mapping=True))
+
+    assert len(restored) == len(route)
+    assert sorted(map(str, restored.leaves())) == sorted(map(str, route.leaves()))
+    assert restored.solved
+
+
 def test_route_cgr_delegates_to_the_route_cgr_container(solved_route):
     cgr = solved_route.route_cgr()
 

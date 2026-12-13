@@ -360,9 +360,9 @@ class UCT(BaseSearchStrategy):
     def _select_node(self, node_id: int) -> int:
         """Pick the child with the highest selection score (ties broken deterministically).
 
-        With probability `epsilon`, a random child is returned to explore. When
-        multiple children share the same score, the smallest id is returned for
-        reproducibility.
+        With probability `epsilon`, a random child is returned to explore.
+        Exact ties for the highest score favor any registered priority rule,
+        then the smallest child ID.
         """
 
         if self.epsilon > 0:
@@ -378,7 +378,15 @@ class UCT(BaseSearchStrategy):
                 best_score, best_children = score, [child_id]
             elif score == best_score:
                 best_children.append(child_id)
-        return best_children[0]
+        if len(best_children) == 1:
+            return best_children[0]
+        return min(
+            best_children,
+            key=lambda i: (
+                self.tree.nodes[i].rule_source not in self.tree.priority_rules,
+                i,
+            ),
+        )
 
     def _backpropagate(self, node_id: int, value: float) -> None:
         """Backpropagate a scalar value from `node_id` up to the root.

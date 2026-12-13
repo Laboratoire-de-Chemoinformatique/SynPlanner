@@ -79,6 +79,7 @@ def reactions_from_route_cgr(route_cgr: CGRContainer) -> dict[int, ReactionConta
     from synplan.chem.reaction.routes.representation.stereo import restore
 
     snapshots = getattr(route_cgr, "route_stereo_steps", None)
+    counts = getattr(route_cgr, "route_rma_steps", {})
     reactions = {}
     for step in _step_ids(route_cgr):
         cgr = _step_cgr(route_cgr, step)
@@ -87,6 +88,8 @@ def reactions_from_route_cgr(route_cgr: CGRContainer) -> dict[int, ReactionConta
             if snapshots is not None
             else ReactionContainer.from_cgr(cgr)
         )
+        if step - 1 in counts:
+            reactions[step - 1].meta["rma_applications"] = counts[step - 1]
     return reactions
 
 

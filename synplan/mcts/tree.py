@@ -532,23 +532,26 @@ class Tree:
                 break
             self._increment_rule_stats(candidate.rule_source, tried=1)
             rule_produced = False
-            # Multi-application fires for any priority source (every source
-            # other than "policy"); the configured boolean is a global switch.
-            enable_multirule = bool(
+            mode = (
                 candidate.rule_source != POLICY_SOURCE_NAME
                 and self.config.priority_rule_multiapplication
             )
+            if mode == "auto" and self.config.direction != "retro":
+                mode = False
             diagnostics = []
-            for products in apply_reaction_rule(
+            for products, count in apply_reaction_rule(
                 curr_node.curr_precursor.molecule,
                 candidate.rule,
                 top_reactions_num=self.config.max_reaction_outcomes,
-                multirule=enable_multirule,
-                rm_dup=enable_multirule,
+                multirule=mode,
+                rm_dup=mode is True,
                 max_mapping_work=self.config.max_mapping_work,
                 diagnostics=diagnostics,
+                with_counts=True,
             ):
-                if self._add_child_if_new(context, products, candidate):
+                if self._add_child_if_new(
+                    context, products, candidate, rma_applications=count
+                ):
                     rule_produced = True
                     expanded = True
             for diagnostic in diagnostics:
@@ -637,6 +640,8 @@ class Tree:
         context: _ExpansionContext,
         products,
         candidate: _RuleCandidate,
+        *,
+        rma_applications: int | None = None,
     ) -> bool:
         """Add a child node if the generated products form a new valid state."""
 
@@ -650,6 +655,18 @@ class Tree:
         rule_source = candidate.rule_source
 
         products = [m.copy() for m in products]
+        if rma_applications is not None:
+            # A local patch allocates above the current fragment's largest ID.
+            # Its siblings can already own those numbers, even for the same element.
+            last_id = max(
+                max(p.molecule)
+                for ancestor in self.route_node_ids(node_id)
+                for p in self.nodes[ancestor].new_precursors
+            )
+            added = set(products[0]).difference(curr_node.curr_precursor.molecule)
+            if added and min(added) <= last_id:
+                mapping = {n: last_id + i for i, n in enumerate(sorted(added), 1)}
+                products[0].remap(mapping)
         if self.config.stereo_mode == "off":
             for molecule in products:
                 molecule.clean_stereo()
@@ -839,6 +856,7 @@ class Tree:
             stereo_evidence=tuple(evidence),
             stereo_history=history,
             forward_prediction=forward_prediction,
+            rma_applications=rma_applications,
         )
 
         for np in new_precursor:
@@ -1218,6 +1236,7 @@ class Tree:
                 [x.molecule for x in after.new_precursors],
                 [before.curr_precursor.molecule],
                 meta={
+                    **after.rma_metadata(),
                     "stereo_events": list(after.stereo_events),
                     "stereo_obligations": list(after.stereo_obligations.local)
                     if after.stereo_obligations is not before.stereo_obligations

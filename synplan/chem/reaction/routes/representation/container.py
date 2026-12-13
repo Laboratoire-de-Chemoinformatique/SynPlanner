@@ -22,7 +22,10 @@ class RouteCGRContainer(CGRContainer):
 
     def flush_cache(self):
         stereo = self.__dict__.get("route_stereo_steps")
+        counts = self.__dict__.get("route_rma_steps")
         super().flush_cache()
+        if counts is not None:
+            self.route_rma_steps = counts
         if stereo is not None:
             self.route_stereo_steps = stereo
 
@@ -30,12 +33,16 @@ class RouteCGRContainer(CGRContainer):
         result = super().copy(**kwargs)
         if hasattr(self, "route_stereo_steps"):
             result.route_stereo_steps = deepcopy(self.route_stereo_steps)
+        if hasattr(self, "route_rma_steps"):
+            result.route_rma_steps = self.route_rma_steps.copy()
         return result
 
     def substructure(self, atoms, **kwargs):
         result = super().substructure(atoms, **kwargs)
         if hasattr(self, "route_stereo_steps"):
             result.route_stereo_steps = deepcopy(self.route_stereo_steps)
+        if hasattr(self, "route_rma_steps"):
+            result.route_rma_steps = self.route_rma_steps.copy()
         return result
 
     def remap(self, mapping, *, copy=False):
@@ -50,6 +57,7 @@ class RouteCGRContainer(CGRContainer):
                     molecule.remap(
                         {n: m for n, m in mapping.items() if molecule.has_atom(n)}
                     )
+                reaction.meta.pop("rma_applications", None)
                 reaction.flush_cache()
                 snapshots[str(step + 1)] = snapshot(reaction, reaction.compose())
         result = super().remap(mapping, copy=copy)

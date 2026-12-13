@@ -2,6 +2,7 @@ import random
 import time
 from collections.abc import Callable
 
+import pytest
 from chython.containers import MoleculeContainer
 
 from synplan.mcts.algorithm import NestedMonteCarlo
@@ -9,6 +10,7 @@ from synplan.mcts.config import (
     RolloutEvaluationConfig,
     TreeConfig,
 )
+from synplan.mcts.node import Node
 from synplan.mcts.tree import Tree
 from synplan.utils.loading import load_evaluation_function
 
@@ -178,6 +180,32 @@ def test_beam_top1_is_highest():
 # ----------------------
 # UCT/PUCT
 # ----------------------
+
+
+@pytest.mark.parametrize(
+    "source_2, source_3, delta, expected",
+    [
+        ("policy", "priority", 0, 3),
+        ("policy", "ugi", 0, 3),
+        ("ugi", "priority", 0, 2),
+        ("policy", "policy", 0, 2),
+        ("policy", "priority", 1e-12, 2),
+        ("priority", "policy", -1e-12, 3),
+    ],
+)
+def test_uct_prefers_priority_only_on_exact_ties(source_2, source_3, delta, expected):
+    tree = build_tree("uct", [], ucb_type="uct")
+    tree.priority_rules = {"priority": (), "ugi": ()}
+    tree.nodes[1].visit = 1
+    for source in (source_2, source_3):
+        child = Node(precursors_to_expand=tree.nodes[1].precursors_to_expand)
+        tree._add_node(1, child, rule_source=source)
+    tree.nodes[2].total_value += delta
+
+    # Exercise both traversal orders independently of Python's set layout.
+    for order in ((2, 3), (3, 2)):
+        tree.children[1] = order
+        assert tree.algorithm._select_node(1) == expected
 
 
 def test_uct_puct_selects_highest_prior_on_second_step():
