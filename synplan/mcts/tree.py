@@ -34,7 +34,7 @@ from synplan.mcts.config import TreeConfig
 from synplan.mcts.continuation import ContinuationIndex
 from synplan.mcts.evaluation import EvaluationStrategy
 from synplan.mcts.node import Node
-from synplan.mcts.outcome_cache import RuleOutcomeCache
+from synplan.mcts.outcome_cache import OwnedProducts, RuleOutcomeCache
 from synplan.mcts.policy import Policy, PriorityPolicy
 
 from .algorithm import (
@@ -809,7 +809,10 @@ class Tree:
         policy_rank = candidate.policy_rank
         rule_source = candidate.rule_source
 
-        products = [m.copy() for m in products]
+        # A cache hit already owns an independent copy. Products yielded by
+        # a live reactor can still be reused by its next iteration.
+        if not isinstance(products, OwnedProducts):
+            products = [m.copy() for m in products]
         if rma_applications is not None:
             # A local patch allocates above the current fragment's largest ID.
             # Its siblings can already own those numbers, even for the same element.

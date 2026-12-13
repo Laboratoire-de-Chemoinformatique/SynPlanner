@@ -24,6 +24,12 @@ _OCCURRENCE_METADATA = {
 }
 
 
+class OwnedProducts(list):
+    """Products copied for this cache-hit consumer and safe to modify in place."""
+
+    __slots__ = ()
+
+
 class _SubstrateKey(tuple):
     """The graph tuple is reused for every rule at one expansion."""
 
@@ -88,10 +94,27 @@ def _outcome_bytes(products, remaining):
     return size
 
 
-def _copy_products(products):
-    copies = []
+def copy_molecule(product):
+    """Detach mutable coordinates without forcing every lazy atom into memory."""
+    molecule = product.copy()
+    # In chython-synplan 1.108 both Element.copy and copy_native share
+    # mutable Vector instances. Native storage also accepts immutable pairs
+    # and creates a fresh (0, 0) vector for a missing entry on first access.
+    state = getattr(getattr(molecule, "_atoms", None), "state", None)
+    if state is not None and not state.atoms:
+        state.coordinates = {
+            i: (x, y) for i, (x, y) in state.coordinates.items() if x or y
+        }
+    else:
+        for _, atom in molecule.atoms():
+            atom.xy = tuple(atom.xy)
+    return molecule
+
+
+def _copy_products(products, container=list):
+    copies = container()
     for product in products:
-        molecule = product.copy()
+        molecule = copy_molecule(product)
         if product.meta:
             molecule.meta.update(deepcopy(product.meta))
         copies.append(molecule)
@@ -238,7 +261,7 @@ class RuleOutcomeCache:
             outcomes, _ = entry
             self._entries.move_to_end(key)
             for products, count in outcomes:
-                yield _copy_products(products), count
+                yield _copy_products(products, OwnedProducts), count
             return
 
         if key is None:

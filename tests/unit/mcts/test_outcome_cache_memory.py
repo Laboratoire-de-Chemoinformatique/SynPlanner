@@ -5,7 +5,7 @@ from chython import smiles
 from chython.reactor import Reactor
 
 from synplan.mcts import outcome_cache
-from synplan.mcts.outcome_cache import RuleOutcomeCache
+from synplan.mcts.outcome_cache import OwnedProducts, RuleOutcomeCache
 
 
 def rule():
@@ -97,6 +97,28 @@ def test_zero_budget_bypasses_keys_and_snapshots(monkeypatch):
     assert (cache.bypasses, cache.misses, cache.peak_bytes) == (1, 0, 0)
 
 
+def test_hit_is_owned_and_interleaved_abandoned_miss_releases_its_stage():
+    cache, target, reactor = RuleOutcomeCache(), smiles("C"), rule()
+    target.meta["rule_key"] = ["initial"]
+
+    def one(*args, **kwargs):
+        yield [target], None
+
+    first = run(cache, target, reactor, one)
+    assert type(next(first)[0]) is list
+    held = cache.staged_bytes
+    list(run(cache, target, reactor, one))
+    assert cache.current_bytes == held and cache.staged_bytes == held
+    first.close()
+    assert cache.staged_bytes == 0 and cache.incomplete == 1
+    hit = next(run(cache, target, reactor, one))[0]
+    assert isinstance(hit, OwnedProducts) and hit[0] is not target
+    hit[0].meta["rule_key"].append("local")
+    again = list(run(cache, target, reactor, one))
+    assert again[0][0][0].meta["rule_key"] == ["initial"]
+    assert cache.peak_bytes == 2 * held
+
+
 def test_entry_limit_preserves_empty_result_and_bypasses_large_keys():
     target, reactor = smiles("C"), rule()
     probe = RuleOutcomeCache(budget_mb=None)
@@ -110,6 +132,34 @@ def test_entry_limit_preserves_empty_result_and_bypasses_large_keys():
     for _ in range(2):
         list(run(exact, target, reactor, empty))
     assert (exact.hits, exact.current_bytes) == (1, size)
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_coordinate_edits_do_not_escape_an_occurrence(native):
+    from chython.containers import MoleculeContainer
+
+    product = smiles("CC") if native else MoleculeContainer()
+    if not native:
+        product.add_atom("C")
+        product.add_atom("C")
+        product.add_bond(1, 2, 1)
+    product.atom(1).xy = (1.25, -2.0)
+    product.atom(2).xy = (0.0, 0.0)
+
+    def products(*args, **kwargs):
+        yield [product], None
+
+    target, reactor, cache = smiles("CC"), rule(), RuleOutcomeCache()
+    list(run(cache, target, reactor, products))
+    product.atom(1).xy.x = 99
+    copied = next(run(cache, target, reactor, products))[0][0]
+    assert tuple(copied.atom(1).xy) == (1.25, -2.0)
+    copied.atom(1).xy.y = 42
+    copied.atom(2).xy.x = 10
+    other = next(run(cache, target, reactor, products))[0][0]
+    assert tuple(other.atom(1).xy) == (1.25, -2.0)
+    assert tuple(other.atom(2).xy) == (0.0, 0.0)
+    assert cache.hits == 2
 
 
 @pytest.mark.parametrize("budget", [-1, float("nan"), float("inf")])
