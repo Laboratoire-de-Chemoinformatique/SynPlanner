@@ -34,6 +34,9 @@ class TreeConfig(BaseConfigModel):
     :param enable_pruning: Reuse rule outcomes and stock-grounded continuations
         in retrosynthetic UCT. Other search modes use their existing pruning
         behavior. Defaults to False.
+    :param rule_outcome_cache_budget_mb: Estimated payload limit in MiB for
+        cached and in-progress rule outcomes per tree. Zero disables outcome
+        caching while retaining stock-grounded continuations.
     :param ucb_type: Type of UCB used in the search algorithm. Options
         are "puct", "uct", "value", defaults to "uct".
     :param c_ucb: The exploration-exploitation balance coefficient used
@@ -103,6 +106,7 @@ class TreeConfig(BaseConfigModel):
     max_rules_applied: int = 10  # needed only in pruning
     stop_at_first: bool = False
     enable_pruning: bool = False
+    rule_outcome_cache_budget_mb: int = Field(default=64, ge=0)
     use_priority: bool = False
     priority_rule_multiapplication: bool | Literal["auto"] = False
 

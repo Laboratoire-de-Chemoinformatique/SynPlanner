@@ -343,7 +343,11 @@ class Tree:
             if sharing
             else None
         )
-        self._outcome_cache = RuleOutcomeCache() if sharing else None
+        self._outcome_cache = (
+            RuleOutcomeCache(budget_mb=config.rule_outcome_cache_budget_mb)
+            if sharing
+            else None
+        )
         if self._continuations is not None:
             self._continuations.register(1, target_node)
 
@@ -559,7 +563,7 @@ class Tree:
         expanded = bool(tmp_products)
         molecule_key = (
             self._outcome_cache.molecule_key(curr_node.curr_precursor.molecule)
-            if self._outcome_cache is not None
+            if self._outcome_cache is not None and self._outcome_cache.enabled
             else None
         )
         for candidate in self._iter_rules(curr_node):
@@ -704,7 +708,11 @@ class Tree:
             node.curr_precursor.prev_precursors,
             self._continuations.replayed_products.setdefault(node_id, set()),
         )
-        key = self._outcome_cache.molecule_key(node.curr_precursor.molecule)
+        key = (
+            self._outcome_cache.molecule_key(node.curr_precursor.molecule)
+            if self._outcome_cache.enabled
+            else None
+        )
         # A higher-ranked rule can produce the same multiset. The first
         # locally accepted outcome owns that child, just as in full expansion.
         for candidate in candidates:
