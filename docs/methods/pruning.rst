@@ -13,8 +13,8 @@ both forms of reuse for a single target tree with this configuration.
       algorithm: uct
       enable_pruning: true
 
-Rule outcomes
--------------
+A. Cached rule outcomes
+-----------------------
 
 The first cache records what a rule produced on a particular mapped
 molecule under particular application settings. It stores the ordered
@@ -31,18 +31,19 @@ returns. On a hit, the receiving occurrence gets its own products and runs the
 ordinary child checks, including ancestry, stock compatibility and stereo.
 An outcome rejected on one path can still be admissible on another.
 
-Stock-grounded continuations
-----------------------------
+B. Stock-grounded continuations
+-------------------------------
 
 The second index records a reaction once every required precursor is either
 in stock or has a finite known synthesis ending in stock. Repeated copies of
 a precursor count separately. It associates the intermediate with the rule,
-the precursor multiset and the supporting continuation. Occurrences already
-waiting for that intermediate can use the discovery immediately. Occurrences
+the precursor multiset and its known cost in reaction steps. A discovery
+queues the occurrences already waiting for that intermediate. Occurrences
 created later can look it up when they reach the same molecule. A shorter
-synthesis, or one that avoids a previously blocking ancestor, can notify a
-receiver again. Publication requires actual stock at the leaves. An
-assumed-trivial fragment can still terminate an ordinary search route.
+synthesis, or one that avoids a previously blocking ancestor, can make a
+previously rejected continuation usable. Publication requires actual stock at
+the leaves. An assumed-trivial fragment can still terminate an ordinary search
+route.
 
 For example, suppose two prefixes reach X. The first owes only X. The second
 has the pending queue ``[X, Y]``. The first prefix discovers ``X → P + Q``,
@@ -63,6 +64,14 @@ continuation leaves the receiver eligible for ordinary expansion. Visits,
 priors and backed-up rewards belong to the occurrences on their respective
 search paths. Receiving a continuation does not count as another UCT sample.
 
+The tree processes waiting occurrences in FIFO order after an ordinary UCT
+selection. Each iteration examines at most ten queue entries, including
+entries made stale by ordinary expansion. Excess work carries over.
+This keeps a discovery with thousands of possible recipients from consuming
+the rest of the search in one selection. The configured depth, node and time
+limits also apply to replay. A route counts only after all of its receiving
+steps have been materialized and checked.
+
 This differs from Syntheseus's unique-molecule AND/OR graph. In that graph a
 molecule has one node and its parents can all see a change in its solved
 status. Here the shared entry describes chemistry that another occurrence can
@@ -81,8 +90,8 @@ actual calls to the chemistry routine in the tree and evaluator, respectively.
 One grouped application can invoke the underlying reactor multiple times.
 
 ``rule_outcome_cache_hits`` counts calls served by the one-step cache.
-``continuations_published`` counts newly grounded continuations and improved
-witnesses for previously grounded reactions.
+``continuations_published`` counts newly grounded reactions and decreases in
+their known reaction-step cost.
 ``continuation_replay_attempts``, ``continuation_replay_successes`` and
 ``continuation_replay_rejections`` describe replay at a receiving occurrence.
 ``continuation_routes_found`` counts route discoveries during replay. Multiple

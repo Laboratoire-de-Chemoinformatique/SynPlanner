@@ -655,10 +655,16 @@ class Tree:
             self.stereo_diagnostics.append({"node": node_id, **diagnostic})
             self.stats.stereo_incomplete_assessments += 1
 
+    # Limit FIFO jobs examined per UCT selection, including stale jobs. This
+    # bounds the extra search work even when many occurrences can reuse a move.
+    _REPLAY_JOBS_PER_SELECTION = 10
+
     def _replay_continuations(self):
-        """Materialize known steps at their receiving occurrence without a UCT visit."""
+        """Materialize checked local steps, carrying unfinished jobs to the next selection."""
         index = self._continuations
-        while index.pending and not self._sharing_limit_reached():
+        for _ in range(self._REPLAY_JOBS_PER_SELECTION):
+            if not index.pending or self._sharing_limit_reached():
+                break
             if self.stop_at_first and self.found_a_route:
                 break
             job = index.pop()
@@ -668,14 +674,13 @@ class Tree:
             node = self.nodes[node_id]
             self.stats.continuation_replay_attempts += 1
             try:
-                accepted = index.fits(node, outcome) and self._replay_step(
-                    node_id, outcome
-                )
+                accepted = index.fits(
+                    node, outcome, node_id=node_id
+                ) and self._replay_step(node_id, outcome)
             finally:
                 self._record_query_diagnostics(node_id)
             if accepted:
                 self.stats.continuation_replay_successes += 1
-                index.applied[node_id].add(outcome)
             else:
                 self.stats.continuation_replay_rejections += 1
 

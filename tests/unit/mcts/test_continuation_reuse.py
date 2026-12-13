@@ -237,15 +237,74 @@ def test_shorter_and_ancestry_compatible_proofs_notify_existing_receivers_again(
     observe(6, 4, stock=True)
     receiver_id, outcome = index.pop()
     assert receiver_id == 1
-    assert not index.fits(receiver, outcome)
+    assert not index.fits(receiver, outcome, node_id=1)
     # 10 -> 8 -> 7 -> stock has the same length and a different valid lineage.
     observe(8, 7)
     observe(7, 4, stock=True)
     assert index.pop() == (1, outcome)
-    assert index.fits(receiver, outcome)
+    assert index.fits(receiver, outcome, node_id=1)
     receiver.depth = 3
-    assert not index.fits(receiver, outcome)
+    assert not index.fits(receiver, outcome, node_id=1)
     # A shorter subproof must improve the *already published* 10 -> 8 edge.
     observe(8, 4, stock=True)
     assert index.pop() == (1, outcome)
-    assert index.fits(receiver, outcome)
+    assert index.fits(receiver, outcome, node_id=1)
+
+
+def test_grounding_stores_each_reaction_once_with_many_independent_or_choices():
+    index = ContinuationIndex(8, lambda: False)
+
+    def atom_chain(n):
+        return Precursor(smiles("C" * n))
+
+    def observe(head, inputs, rule, *, stock):
+        parent = SimpleNamespace(curr_precursor=head, next_precursor=())
+        child = SimpleNamespace(
+            stereo_obligations=(),
+            new_precursors=inputs,
+            rma_applications=None,
+            precursors_to_expand=() if stock else inputs,
+        )
+        return index.observe(
+            parent, child, SimpleNamespace(rule_source="policy", rule_id=rule)
+        )
+
+    root = atom_chain(45)
+    parts = tuple(atom_chain(n) for n in range(31, 38))
+    for n, part in enumerate(parts):
+        for i in range(4):
+            leaf = atom_chain(1 + 4 * n + i)
+            assert observe(part, (leaf,), i, stock=True) == 1
+    # 4**7 possible combined witnesses share one grounded AND reaction.
+    assert observe(root, parts, 42, stock=False) == 1
+    assert len(index.costs) == 29
+    (outcome,) = index.choices[str(root.molecule)]
+    assert index.costs[outcome] == 8
+    receiver = SimpleNamespace(curr_precursor=root, depth=0, next_precursor=())
+    assert index.fits(receiver, outcome, node_id=1)
+
+
+def test_fifo_jobs_carry_over_between_selections_without_starving_late_receivers():
+    prefixes = range(26, 51)
+    graph = {
+        51: [(n,) for n in prefixes],
+        **{n: [(25,)] for n in prefixes},
+        25: [(20,)],
+    }
+    tree = fixture_tree(graph, stock=(20,))
+    tree._expand_node(1)
+    receiving = []
+    for node_id in sorted(tree.children[1]):
+        tree._expand_node(node_id)
+        (receiver,) = tree.children[node_id]
+        receiving.append(receiver)
+    tree._expand_node(receiving[0])
+    before = 0
+    per_service = []
+    while tree._continuations.pending:
+        tree._replay_continuations()
+        count = tree.stats.continuation_replay_attempts
+        per_service.append(count - before)
+        before = count
+    assert per_service == [10, 10, 4]
+    assert [tree.parents[n] for n in tree.winning_nodes] == receiving[1:]
