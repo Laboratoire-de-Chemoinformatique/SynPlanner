@@ -19,6 +19,7 @@ from synplan.chem.reaction.routes.stereo_io import read_stereo_route
 from synplan.chem.utils import mol_from_smiles
 from synplan.mcts.config import TreeConfig
 from synplan.mcts.evaluation import RandomEvaluationStrategy
+from synplan.mcts.record import read_search_record, write_search_record
 from synplan.mcts.tree import Tree
 
 A = "[C:1](-[O:2]-[Si:6](-[C:5])(-[C:7])-[C:8])(=[C:3])-[C:4]>>[C:5]-[Si:6](-[C:7])(-[C:8])-[Cl:9].[C:1](=[O:2])(-[C:3])-[C:4]"
@@ -60,7 +61,14 @@ def outcome_keys(outcomes):
 
 
 def tree_for(
-    target, mode, *, priority=True, direction="retro", rules=(C,), stock_size=3
+    target,
+    mode,
+    *,
+    priority=True,
+    direction="retro",
+    rules=(C,),
+    stock_size=3,
+    pruning=False,
 ):
     class Policy:
         def predict_reaction_rules(self, precursor, reaction_rules):
@@ -75,6 +83,7 @@ def tree_for(
             min_mol_size=0,
             silent=True,
             direction=direction,
+            enable_pruning=pruning,
         ),
         [reactor(C)],
         {str(linear(stock_size, opened=True))},
@@ -430,13 +439,15 @@ def test_grouped_step_reconciles_reused_oxygen_id():
     assert_count(route.steps[0].reaction, count=2)
 
 
-def test_two_symmetric_grouped_branches_keep_separate_maps():
+@pytest.mark.parametrize("pruning", [False, True])
+def test_two_symmetric_grouped_branches_keep_separate_maps(pruning, tmp_path):
     # Open the middle ring of L5, cut it 3+3, then open both remaining
     # rings in each half. Force a sibling O to own the would-be next O ID.
     target = linear(5)
     target.remap({28: 35, 35: 28, 29: 43, 43: 29})
-    tree = tree_for(target, "auto", rules=(C, BA), stock_size=2)
+    tree = tree_for(target, "auto", rules=(C, BA), stock_size=2, pruning=pruning)
     tree._expand_node(1)
+    tree.expanded_nodes.add(1)
     arm = "c1ccc(o1)C(C)(C)" * 2
     middle = mol_from_smiles(
         "CC(=O)C(C)(C)" + arm + "C(=O)CCC(=O)C(C)(C)" + arm + "C(C)=O", clean2d=False
@@ -447,14 +458,27 @@ def test_two_symmetric_grouped_branches_keep_separate_maps():
         if tree.nodes[i].new_precursors[0].molecule == middle
     )
     tree._expand_node(single)
+    tree.expanded_nodes.add(single)
     node = next(
         i for i in tree.children[single] if len(tree.nodes[i].new_precursors) == 2
     )
-    for _ in range(2):
-        tree._expand_node(node)
+    for arm_index in range(2):
+        if pruning and arm_index == 1:
+            tree._replay_continuations()
+        else:
+            tree._expand_node(node)
+            tree.expanded_nodes.add(node)
         node = next(i for i in tree.children[node] if tree.nodes[i].rma_applications)
+    if pruning:
+        assert node in tree.winning_nodes
     route = Route.from_tree(tree, node)
     assert route.solved
+    if pruning:
+        restored = read_search_record(
+            write_search_record(tree, tmp_path / "tree.json.gz")
+        )
+        restored_route = Route.from_tree(restored, node)
+        assert restored_route.to_json() == route.to_json()
     sidecar = make_json({node: route.reactions_dict}, tree=tree)[node]
     for data in (route.to_json(), route.to_json(reconcile_atom_mapping=True), sidecar):
         restored = Route.from_json(data)

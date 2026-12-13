@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.3]
+
+- Retrosynthetic UCT with `enable_pruning: true` now caches rule outcomes and
+  reuses stock-grounded disconnections across occurrences of an intermediate.
+  Each route keeps its own parent chain, pending precursors and UCT statistics.
+- Search statistics report physical rule applications during expansion and
+  rollout, cache hits, and continuation reuse.
+- `tree.rule_outcome_cache_budget_mb` limits the estimated payload of cached
+  and in-progress rule outcomes to 64 MiB per tree by default. Zero keeps
+  continuation sharing active without storing rule outcomes. Search statistics
+  include evictions, oversized entries and peak cache charges.
+- Pruned UCT trees retain compact checked graphs and store dependencies by
+  local IDs. The CLI releases both pruning structures before exporting routes.
+
 ## [1.8.2]
 
 ### Added
