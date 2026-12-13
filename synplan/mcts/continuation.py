@@ -192,7 +192,10 @@ class ContinuationIndex:
         # Stale FIFO jobs still consume their slot when eventually popped.
         if node_id in self.cursor:
             product = self.cursor.pop(node_id)
-            self.occurrences[product].pop(node_id)
+            bucket = self.occurrences[product]
+            del bucket[node_id]
+            if not bucket:
+                del self.occurrences[product]
             self._positions.pop(node_id, None)
         for move in tuple(self.watching.get(node_id, ())):
             self._forget(node_id, move)
@@ -245,13 +248,19 @@ class ContinuationIndex:
                 slack -= cost - self._best_cost[key]
             return used
 
-        if use(move_id, ancestors, budget) <= budget:
-            return True
-        if watched and not self.limit_reached():
-            self.watching[node_id][move_id] = watched
-            for product in watched:
-                self.blocked_by[product][node_id, move_id] = None
-        return False
+        try:
+            if use(move_id, ancestors, budget) <= budget:
+                return True
+            if watched and not self.limit_reached():
+                self.watching[node_id][move_id] = watched
+                for product in watched:
+                    self.blocked_by[product][node_id, move_id] = None
+            return False
+        finally:
+            # Release the two recursive closures and their memo/lineage keys
+            # immediately, including when chemistry evaluation raises.
+            cheapest.cache_clear()
+            del use, cheapest
 
     def observe(self, parent, child, candidate):
         """Record one checked move and count newly grounded or cheaper reactions."""

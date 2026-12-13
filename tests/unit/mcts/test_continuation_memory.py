@@ -1,5 +1,6 @@
 """Lifetime and FIFO contracts for the tree-local continuation index."""
 
+import weakref
 from types import SimpleNamespace
 
 from chython import smiles
@@ -29,7 +30,7 @@ def _observe(index, receiver, fragments, rule_id, *, stock=True):
     )
 
 
-def test_compact_ids_keep_stale_jobs_in_fifo():
+def test_compact_ids_keep_stale_jobs_in_fifo_and_collect_inactive_buckets():
     index = ContinuationIndex(5, lambda: False)
     first, second = _receiver("CCCC"), _receiver("CCCC")
     index.register(1, first)
@@ -52,4 +53,19 @@ def test_compact_ids_keep_stale_jobs_in_fifo():
     assert dict(index.choices) == {product: [outcome]}
     index.expanding(2)
     index.expanding(3)
-    assert not index._positions and not index.pending
+    assert not index.occurrences and not index._positions and not index.pending
+
+
+def test_recursive_receiver_scratch_is_released_without_cyclic_gc():
+    index = ContinuationIndex(5, lambda: False)
+    root, child = _receiver("CCCC"), _receiver("CCC")
+    assert _observe(index, root, ["CCC"], 1, stock=False) == 0
+    assert _observe(index, child, ["C"], 2) == 2
+    (move,) = index.choices[str(root.curr_precursor.molecule)]
+    assert index.fits(root, move, node_id=3)
+    root.curr_precursor.prev_precursors.append(child.curr_precursor)
+    assert not index.fits(root, move, node_id=3)
+    # Local memo and closures must not keep the entire completed index alive.
+    reference = weakref.ref(index)
+    del index
+    assert reference() is None
