@@ -17,6 +17,7 @@ from rdkit import Chem
 
 from synplan.chem.rdkit_compat import canonical_reactants as canonical_reactants
 from synplan.chem.utils import forward_candidate as candidate
+from synplan.utils.io import sha256_file
 
 PIPELINE_VERSION = 3
 
@@ -142,14 +143,6 @@ def predict_augmented(
     return results
 
 
-def _sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def prediction_identity(model, *, beam_width=20, num_results=10):
     """Backend-owned cache identity; chemistry consumes this through the model."""
     backend = model.backend
@@ -157,7 +150,7 @@ def prediction_identity(model, *, beam_width=20, num_results=10):
         "model": getattr(model, "identity_name", type(model).__name__),
         "backend": backend,
         "files": {
-            name: _sha256(model.directory / name) for name in model.runtime_files
+            name: sha256_file(model.directory / name) for name in model.runtime_files
         },
         "beam_width": beam_width,
         "num_results": num_results,

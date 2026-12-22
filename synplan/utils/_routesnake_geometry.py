@@ -57,6 +57,10 @@ class RouteScene:
     height: float
 
 
+def horizontal_overlap(a, b):
+    return a[0] <= b[2] and b[0] <= a[2]
+
+
 def reaction_radius(node) -> float:
     return max(10.5, 3.5 * len(str(getattr(node, "number", "") or "")) + 3)
 
@@ -234,9 +238,6 @@ def place_component(root, heights, *, gap, column_gap, side):
 
     entry_left = leftmost(root)
 
-    def overlap(a, b):
-        return a[0] <= b[2] and b[0] <= a[2]
-
     def move(box, dy):
         return box[0], box[1] + dy, box[2], box[3] + dy
 
@@ -268,7 +269,9 @@ def place_component(root, heights, *, gap, column_gap, side):
                 continue
             side_nodes, side_boxes = place(child)
             side_boxes.append((child.x + child.w, -1, lane, 1))
-            pairs = [(a, b) for a in side_boxes for b in boxes if overlap(a, b)]
+            pairs = [
+                (a, b) for a in side_boxes for b in boxes if horizontal_overlap(a, b)
+            ]
             above = min(b[1] - gap - a[3] for a, b in pairs)
             below = max(b[3] + gap - a[1] for a, b in pairs)
 

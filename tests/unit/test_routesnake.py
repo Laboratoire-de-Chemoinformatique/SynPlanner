@@ -177,3 +177,10 @@ def test_one_node_and_explicit_gaps():
     tight = snake_layout(root, col_gap=55, row_gap=15)
     airy = snake_layout(root, col_gap=110, row_gap=45)
     assert airy.width > tight.width and airy.height > tight.height
+
+
+def test_horizontal_contours_overlap_at_touching_edges():
+    from synplan.utils._routesnake_geometry import horizontal_overlap
+
+    assert horizontal_overlap((0, 0, 2, 1), (2, 3, 5, 4))
+    assert not horizontal_overlap((0, 0, 2, 1), (2.1, 0, 5, 1))

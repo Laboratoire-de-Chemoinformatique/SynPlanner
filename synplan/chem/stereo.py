@@ -179,6 +179,50 @@ def stereo_sign(mol: MoleculeContainer, req: StereoRequirement) -> bool | None:
     return mol._translate_cis_trans_sign(n, m, *req.environment)
 
 
+def orientation_key(
+    mol: MoleculeContainer,
+    reqs: tuple[StereoRequirement, ...],
+    *,
+    by_requirement: bool = False,
+) -> tuple:
+    """Keep stereo-distinct atom correspondences even for symmetric molecules."""
+    out = []
+    for req in reqs:
+        if req.kind == "tetrahedron":
+            n = req.atoms[0]
+            native = mol._translate_tetrahedron_sign(n, req.environment, req.sign)
+            sign = mol._translate_tetrahedron_sign(
+                n, tuple(sorted(mol.stereogenic_tetrahedrons[n])), native
+            )
+            atoms = req.atoms
+        elif req.kind == "allene":
+            center = req.atoms[0]
+            n1, n2 = req.environment
+            native = mol._translate_allene_sign(center, n1, n2, req.sign)
+            env = mol.stereogenic_allenes[center][:2]
+            sign = mol._translate_allene_sign(center, *env, native)
+            atoms = (center,)
+        else:
+            n, m = atoms = tuple(sorted(req.atoms))
+            start, end = req.atoms
+            n1, n2 = req.environment
+            native = mol._translate_cis_trans_sign(start, end, n1, n2, req.sign)
+            env = (
+                min(k for k in mol.neighbor_numbers(n) if k != m),
+                min(k for k in mol.neighbor_numbers(m) if k != n),
+            )
+            sign = mol._translate_cis_trans_sign(n, m, *env, native)
+        out.append((req.target_atoms if by_requirement else (), req.kind, atoms, sign))
+    return frozenset(out)
+
+
+def consistent_stereo_mappings(candidates, requirements, product):
+    for candidate in candidates:
+        translated = tuple(requirement.remap(candidate) for requirement in requirements)
+        if all(stereo_sign(product, r) in (None, r.sign) for r in translated):
+            yield candidate, translated
+
+
 def assign_stereo(mol: MoleculeContainer, req: StereoRequirement) -> None:
     existing = stereo_sign(mol, req)
     if existing is not None:

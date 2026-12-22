@@ -19,10 +19,10 @@ from pathlib import Path
 
 from frozendict import frozendict
 
-from synplan.utils.files import atomic_output
+from synplan.utils.io import atomic_output, sha256_file
 
 from . import preparation
-from .core import BuildingBlock, merge_records
+from .core import BuildingBlock
 
 logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 2
@@ -189,6 +189,19 @@ def _rows(blocks: Iterable[BuildingBlock]):
         )
 
 
+def merge_records(old: str, new: str) -> str:
+    """Merge two normalized raw-stock records of the same key and variant.
+
+    Keep the first spelling and the order of distinct offers. Prepared input
+    must instead reject duplicates, not silently repair them.
+    """
+    existing, incoming = json.loads(old), json.loads(new)
+    existing["has_stereo"] |= incoming["has_stereo"]
+    sources = existing["sources"]
+    sources.extend(source for source in incoming["sources"] if source not in sources)
+    return json.dumps(existing, separators=(",", ":"))
+
+
 def _index_blocks(connection, source, num_workers, writer):
     """Index prepared identities strictly. Only raw rows may add offers."""
     prepared = preparation.is_prepared_catalogue(source)
@@ -200,13 +213,7 @@ def _index_blocks(connection, source, num_workers, writer):
     if prepared:
         batches = ((preparation.iter_prepared_catalogue(source), ()),)
     else:
-        connection.create_function(
-            "merge_records",
-            2,
-            lambda old, new: json.dumps(
-                merge_records(json.loads(old), json.loads(new)), separators=(",", ":")
-            ),
-        )
+        connection.create_function("merge_records", 2, merge_records)
         insert += (
             " ON CONFLICT(inchikey,variant) DO UPDATE SET "
             "record=merge_records(blocks.record,excluded.record)"
@@ -230,11 +237,7 @@ def _index_blocks(connection, source, num_workers, writer):
 
 
 def catalogue_source_info(source):
-    digest = hashlib.sha256()
-    with source.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    source_sha256 = digest.hexdigest()
+    source_sha256 = sha256_file(source)
     source_metadata = _source_metadata(source)
     metadata_text = (
         source_metadata.read_text(encoding="utf-8") if source_metadata else None

@@ -44,14 +44,20 @@ def nonempty_text(value) -> bool:
     return isinstance(value, str) and bool(value)
 
 
+def require_type(value, expected, message):
+    if not isinstance(value, expected):
+        raise ValueError(message)
+    return value
+
+
 def validate_vendor_source(source, location):
     error = f"{location}: each source needs vendor and id strings or a price"
-    if not isinstance(source, dict) or not source.get("vendor"):
+    require_type(source, dict, error)
+    if not source.get("vendor") or not any(map(source.get, ("id", "ppg"))):
         raise ValueError(error)
-    if not all(isinstance(item, str) for item in (*source, *source.values())):
-        raise ValueError(error)
-    if not (source.get("id") or source.get("ppg")):
-        raise ValueError(error)
+    for key, value in source.items():
+        require_type(key, str, error)
+        require_type(value, str, error)
 
 
 def source_offer(source, location):
@@ -80,30 +86,28 @@ def legacy_price(vendor, raw, location):
 
 
 def record_offers(record, location):
-    sources = record.get("sources", [])
-    if not isinstance(sources, list):
-        raise ValueError(f"{location}: sources must be a list")
+    sources = require_type(
+        record.get("sources", []), list, f"{location}: sources must be a list"
+    )
     offers = [offer for source in sources if (offer := source_offer(source, location))]
-    vendors = record.get("vendors", {})
-    if not isinstance(vendors, dict):
-        raise ValueError(f"{location}: vendors must be a JSON object")
+    vendors = require_type(
+        record.get("vendors", {}), dict, f"{location}: vendors must be a JSON object"
+    )
     for vendor, raw in vendors.items():
         add_vendor_price(offers, vendor, legacy_price(vendor, raw, location))
     return tuple(map(frozendict, offers))
 
 
 def validate_stock_record(record, location):
-    if not isinstance(record, dict):
-        raise ValueError(f"{location}: record must be a JSON object")
+    require_type(record, dict, f"{location}: record must be a JSON object")
     fields = record.keys()
-    if not _REQUIRED <= fields <= _FIELDS or not _OFFERS & fields:
+    if not _REQUIRED <= fields <= _FIELDS or fields.isdisjoint(_OFFERS):
         raise ValueError(
             f"{location}: expected smiles, has_stereo, and vendors or sources fields"
         )
     if not nonempty_text(record["smiles"]):
         raise ValueError(f"{location}: smiles must be a non-empty string")
-    if not isinstance(record["has_stereo"], bool):
-        raise ValueError(f"{location}: has_stereo must be boolean")
+    require_type(record["has_stereo"], bool, f"{location}: has_stereo must be boolean")
     if record.get("stereo_type", "") not in STEREO_TYPES:
         raise ValueError(f"{location}: invalid stereo_type")
 
@@ -159,18 +163,6 @@ class BuildingBlock:
 
 
 BuildingBlockCatalogue: TypeAlias = Mapping[str, tuple[BuildingBlock, ...]]
-
-
-def merge_records(existing: dict, incoming: dict) -> dict:
-    """Merge two normalized raw-stock records of the same key and variant.
-
-    Keep the first spelling and the order of distinct offers. Prepared input
-    must instead reject duplicates, not silently repair them.
-    """
-    existing["has_stereo"] |= incoming["has_stereo"]
-    sources = existing["sources"]
-    sources.extend(source for source in incoming["sources"] if source not in sources)
-    return existing
 
 
 def catalogue_from_blocks(blocks: Iterable[BuildingBlock]) -> BuildingBlockCatalogue:

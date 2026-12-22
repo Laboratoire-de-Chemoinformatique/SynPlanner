@@ -23,6 +23,7 @@ from ._routesnake_geometry import (
     _place_spines,
     _reflect_row,
     _translate,
+    horizontal_overlap,
     local_links,
     main_child,
     place_component,
@@ -70,10 +71,6 @@ def _occupied(forest, width):
     y = root.y + root.h / 2
     boxes.append((root.x + root.w, y - 1, width, y + 1))
     return boxes
-
-
-def horizontal_overlap(a, b):
-    return a[0] <= b[2] and b[0] <= a[2]
 
 
 def _pack_forests(row, *, gap):

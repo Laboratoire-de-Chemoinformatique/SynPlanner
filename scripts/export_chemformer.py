@@ -6,20 +6,12 @@ only; neither Chemformer nor Lightning needs to be installed.
 """
 
 import argparse
-import hashlib
 import json
 import shutil
 from pathlib import Path
 
 from scripts.export_forward_chimera import manifest
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+from synplan.utils.io import sha256_file
 
 
 def export(source, checkpoint, destination):
@@ -35,7 +27,7 @@ def export(source, checkpoint, destination):
     metadata = json.loads((source / "model.json").read_text(encoding="utf-8"))
     if metadata.get("kv_cache"):
         raise ValueError("Source must be the original full-prefix bundle")
-    if sha256(checkpoint) != metadata["checkpoint"]["sha256"]:
+    if sha256_file(checkpoint) != metadata["checkpoint"]["sha256"]:
         raise ValueError("Checkpoint SHA-256 does not match the source bundle")
     destination.mkdir(parents=True, exist_ok=False)
     torch.set_num_threads(4)
@@ -114,8 +106,8 @@ def export(source, checkpoint, destination):
             "onnx": onnx.__version__,
             "opset": 17,
             "precision": "float32",
-            "source_manifest_sha256": sha256(source / "manifest.json"),
-            "encoder_sha256": sha256(source / "encoder.onnx"),
+            "source_manifest_sha256": sha256_file(source / "manifest.json"),
+            "encoder_sha256": sha256_file(source / "encoder.onnx"),
             "script": "scripts/export_chemformer.py",
         },
     )

@@ -153,6 +153,13 @@ class _FrontierSearch(BaseSearchStrategy):
             self._enqueue(child_id, depth + 1)
         return None
 
+    def visit(self, node_id: int, depth: int) -> tuple[bool, list[int]]:
+        if self.tree.nodes[node_id].is_solved():
+            self._mark_solved(node_id)
+            return True, [node_id]
+        solved = self._open(node_id, depth)
+        return (True, [solved]) if solved is not None else (False, [node_id])
+
 
 class BreadthFirst(_FrontierSearch):
     """Breadth-first search (BFS) over the tree frontier.
@@ -188,12 +195,7 @@ class BreadthFirst(_FrontierSearch):
                 return False, [1]
         node_id, depth = self.frontier.pop(0)
 
-        if self.tree.nodes[node_id].is_solved():
-            self._mark_solved(node_id)
-            return True, [node_id]
-
-        solved = self._open(node_id, depth)
-        return (True, [solved]) if solved is not None else (False, [node_id])
+        return self.visit(node_id, depth)
 
 
 class _ScoredFrontierSearch(ScoredFrontierMixin, _FrontierSearch):
@@ -228,12 +230,7 @@ class BestFirst(_ScoredFrontierSearch):
             depth = self.frontier[0][2]
             node_id = self.frontier.pop(0)[0]
 
-        if self.tree.nodes[node_id].is_solved():
-            self._mark_solved(node_id)
-            return True, [node_id]
-
-        solved = self._open(node_id, depth)
-        return (True, [solved]) if solved is not None else (False, [node_id])
+        return self.visit(node_id, depth)
 
 
 class Beam(_ScoredFrontierSearch):

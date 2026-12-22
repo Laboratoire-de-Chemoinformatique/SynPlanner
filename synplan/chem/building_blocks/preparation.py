@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import csv
 import functools
-import gzip
 import json
 import re
 from collections.abc import Iterator
@@ -20,8 +19,8 @@ from chython.containers import MoleculeContainer
 
 from synplan.chem.stereo import has_stereo, has_stereo_groups
 from synplan.chem.utils import safe_canonicalization
-from synplan.utils.files import open_text
-from synplan.utils.parallel import chunked, process_pool_map_stream
+from synplan.utils.io import open_binary, open_text
+from synplan.utils.parallel import chunked, map_batches
 
 from .core import STEREO_TYPES, BuildingBlock, add_vendor_price, parse_price
 
@@ -34,19 +33,22 @@ def is_prepared_catalogue(path: Path) -> bool:
 
 def iter_prepared_catalogue(path: Path) -> Iterator[BuildingBlock]:
     """Preserve duplicate keys for the index to check, including material lists."""
-    opener = gzip.open if path.suffix.lower() == ".gz" else open
     try:
-        with opener(path, "rb") as stream:
+        with open_binary(path) as stream:
             for key, record in ijson.kvitems(stream, ""):
-                variants = record if isinstance(record, list) else (record,)
-                if not variants:
-                    raise ValueError(f"{path}: empty material variants for {key}")
-                for variant in variants:
-                    yield BuildingBlock.from_record(key, variant, context=str(path))
+                yield from catalogue_variants(key, record, path)
     except (OSError, EOFError, ijson.JSONError) as error:
         raise ValueError(
             f"Could not read building-block catalogue {path}: {error}"
         ) from error
+
+
+def catalogue_variants(key, record, path):
+    variants = record if isinstance(record, list) else (record,)
+    if not variants:
+        raise ValueError(f"{path}: empty material variants for {key}")
+    for variant in variants:
+        yield BuildingBlock.from_record(key, variant, context=str(path))
 
 
 def _price_columns(header):
@@ -57,17 +59,11 @@ def is_vendor_tsv(path: Path) -> bool:
     """A plain SMILES table may also have a TSV extension."""
     with open_text(path) as stream:
         columns = next(csv.reader(stream, delimiter="\t"), ())
-    return "sources" in columns or bool(_price_columns(columns))
+    return has_vendor_offers(columns, _price_columns(columns))
 
 
-def map_batches(batches, worker, num_workers, *, ordered=False):
-    """Keep vendor rows in file order. Plain stock is an unordered set."""
-    if num_workers < 1:
-        raise ValueError("num_workers must be >= 1")
-    if num_workers == 1:
-        return map(worker, batches)
-    options = {"ordered": True, "timeout": 0} if ordered else {}
-    return process_pool_map_stream(batches, worker, max_workers=num_workers, **options)
+def has_vendor_offers(columns, price_columns):
+    return "sources" in columns or bool(price_columns)
 
 
 def vendor_worker(source, columns):
@@ -76,7 +72,7 @@ def vendor_worker(source, columns):
     price_columns = _price_columns(header)
     if len(smiles_columns) != 1:
         raise ValueError(f"{source}: expected exactly one SMILES column")
-    if not price_columns and "sources" not in header:
+    if not has_vendor_offers(header, price_columns):
         raise ValueError(f"{source}: expected at least one *_ppg vendor column")
     return functools.partial(
         _prepare_catalogue_batch,
@@ -121,10 +117,12 @@ def _vendor_offers(row, price_columns):
     return sources
 
 
-def read_stock_molecule(text: str) -> MoleculeContainer:
+def read_stock_molecule(
+    text: str, *, error="SMILES does not describe one molecule"
+) -> MoleculeContainer:
     molecule = smiles(text, strict_stereo=True)
     if not isinstance(molecule, MoleculeContainer):
-        raise ValueError("SMILES does not describe one molecule")
+        raise ValueError(error)
     return molecule
 
 
@@ -137,12 +135,17 @@ def stock_stereo_type(raw_smiles, stereo_type, sources):
     return "unknown"
 
 
-def _prepare_row(row, line_number, smiles_column, price_columns) -> BuildingBlock:
+def stock_smiles(row, smiles_column):
     if None in row or None in row.values():
         raise ValueError("row does not match the header column count")
-    raw_smiles = row[smiles_column].strip()
-    if not raw_smiles:
+    text = row[smiles_column].strip()
+    if not text:
         raise ValueError("SMILES is empty")
+    return text
+
+
+def _prepare_row(row, line_number, smiles_column, price_columns) -> BuildingBlock:
+    raw_smiles = stock_smiles(row, smiles_column)
     sources = _vendor_offers(row, price_columns)
     molecule = safe_canonicalization(
         read_stock_molecule(raw_smiles), clean_stereo=False
@@ -164,18 +167,31 @@ def _prepare_row(row, line_number, smiles_column, price_columns) -> BuildingBloc
     )
 
 
-def check_mcule_groups(molecule, centres, kind, group):
-    conflict = "Existing CX groups conflict with the Mcule material declaration"
+def matches_mcule_group(molecule, centres, kind):
+    """Match one existing CX group against the declared Mcule stereo type."""
     if kind == "absolute":
-        raise ValueError(conflict)
-    if group is None:
-        return
+        return False
+    if kind not in {"relative", "racemic"}:
+        return True
     groups = {molecule.atom(n).extended_stereo for n in centres}
     if len(groups) != 1 or None in groups:
-        raise ValueError(conflict)
+        return False
     (group_id,) = groups
-    if (group_id < 0) != (group == "o"):
-        raise ValueError(conflict)
+    return (group_id < 0) == (kind == "relative")
+
+
+def mcule_smiles(molecule, kind):
+    centres = {n for n, atom in molecule.atoms() if atom.stereo is not None}
+    if has_stereo_groups(molecule):
+        if not matches_mcule_group(molecule, centres, kind):
+            raise ValueError(
+                "Existing CX groups conflict with the Mcule material declaration"
+            )
+        return str(molecule)
+    group = {"relative": "o", "racemic": "&"}.get(kind)
+    if group and centres:
+        return grouped_smiles(molecule, centres, group)
+    return str(molecule)
 
 
 def grouped_smiles(molecule, centres, group):
@@ -220,13 +236,5 @@ def mcule_to_cxsmiles(smiles_text: str, stereo_type: str) -> tuple[str, str]:
         )
     molecule = read_stock_molecule(smiles_text)
     if not kind and has_stereo(molecule):
-        kind = (
-            "unknown"  # Missing export metadata is not confirmation of absolute stock.
-        )
-    group = {"relative": "o", "racemic": "&"}.get(kind)
-    centres = {n for n, atom in molecule.atoms() if atom.stereo is not None}
-    if has_stereo_groups(molecule):
-        check_mcule_groups(molecule, centres, kind, group)
-    elif group and centres:
-        return grouped_smiles(molecule, centres, group), kind
-    return str(molecule), kind
+        kind = "unknown"
+    return mcule_smiles(molecule, kind), kind

@@ -21,10 +21,15 @@ from synplan.chem.reaction.routes.representation.state import (
     transient_bond,
 )
 from synplan.chem.reaction.routes.representation.stereo import (
+    remap_reaction_atoms,
     remap_source_cgr,
     snapshot,
 )
-from synplan.chem.stereo import has_stereo
+from synplan.chem.stereo import (
+    consistent_stereo_mappings,
+    has_stereo,
+    orientation_key,
+)
 
 if TYPE_CHECKING:
     from synplan.mcts.tree import Tree
@@ -163,8 +168,6 @@ def select_stereo_mapping(curr_prod, prod):
     if not requirements:
         return next(candidates, None)
 
-    from synplan.chem.reaction.routes.stereo import orientation_key
-
     matching = None
     orientation = None
     for candidate, translated in consistent_stereo_mappings(
@@ -177,15 +180,6 @@ def select_stereo_mapping(curr_prod, prod):
             matching = candidate
         orientation = key
     return matching
-
-
-def consistent_stereo_mappings(candidates, requirements, product):
-    from synplan.chem.stereo import stereo_sign
-
-    for candidate in candidates:
-        translated = tuple(requirement.remap(candidate) for requirement in requirements)
-        if all(stereo_sign(product, r) in (None, r.sign) for r in translated):
-            yield candidate, translated
 
 
 def get_clean_mapping(
@@ -504,10 +498,7 @@ class _Fold:
             return
         if self.rma_steps:
             reaction = self.reactions_dict[step]
-            for mapping in filter(None, remaps):
-                for mol in reaction.molecules():
-                    mol.remap({n: m for n, m in mapping.items() if mol.has_atom(n)})
-            reaction.flush_cache()
+            remap_reaction_atoms(reaction, filter(None, remaps))
         else:
             self.reactions_dict[step] = (
                 cgr._stereo_source.copy()

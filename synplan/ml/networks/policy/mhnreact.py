@@ -12,7 +12,7 @@ from typing import Any
 
 import torch
 from torch import Tensor
-from torch.nn import Dropout, Identity, LayerNorm, Linear, Sequential
+from torch.nn import Dropout, Linear, Sequential
 from torch_geometric.data import Data
 from torch_geometric.data.batch import Batch
 
@@ -21,6 +21,7 @@ from synplan.ml.networks.base import GraphMCTSNetwork
 from synplan.ml.networks.embedding.rule import (
     FingerprintRuleEmbedding,
     QueryCGRRuleEmbedding,
+    normalization,
 )
 
 
@@ -77,15 +78,10 @@ class MHNReact(GraphMCTSNetwork):
             emb.attn_dropout if emb.attn_dropout is not None else config.attn_dropout
         )
 
-        def _normalization():
-            if config.normalize_associations:
-                return LayerNorm(config.association_dim, elementwise_affine=False)
-            return Identity()
-
         self.molecule_embedding = Sequential(
             Linear(config.vector_dim, config.association_dim),
             Dropout(config.dropout),
-            _normalization(),
+            normalization(config.association_dim, config.normalize_associations),
         )
         if rule_repr_config.embedding_type == "fingerprint":
             self.rule_embedding = FingerprintRuleEmbedding(

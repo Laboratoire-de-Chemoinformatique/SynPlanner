@@ -3,11 +3,7 @@ reading/writing."""
 
 import contextlib
 import csv
-import gzip
-import json
-import os
-import tempfile
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from io import StringIO
 from os.path import splitext
 from pathlib import Path
@@ -17,6 +13,10 @@ from chython.containers import CGRContainer, MoleculeContainer, ReactionContaine
 from chython.exceptions import MappingError
 
 from synplan.chem.stereo import parse_smiles_preserving_stereo
+from synplan.utils.io import atomic_output as atomic_output
+from synplan.utils.io import open_text as open_text
+from synplan.utils.io import read_json as read_json
+from synplan.utils.io import write_json_atomic as write_json_atomic
 from synplan.utils.parallel import chunked
 from synplan.utils.stereo_io import RDFRead, RDFWrite, SDFRead, SDFWrite
 
@@ -449,51 +449,6 @@ def iter_sdf_text_blocks(path: str | Path, records_per_block: int) -> Iterator[s
         yield "".join(buf)
 
 
-def open_text(path: str | Path) -> TextIO:
-    """Open a text file that may be gzip-compressed.
-
-    If the path ends with ".gz", the file is opened via gzip in text mode.
-    """
-    p = Path(path)
-    if p.suffix.lower() == ".gz":
-        return gzip.open(p, "rt", encoding="utf-8", newline="")
-    return open(p, encoding="utf-8", newline="")
-
-
-def read_json(path):
-    """Read JSON from a plain or gzip-compressed UTF-8 file."""
-    with open_text(path) as stream:
-        return json.load(stream)
-
-
-@contextlib.contextmanager
-def atomic_output(path: str | Path) -> Generator[Path, None, None]:
-    """Publish a closed file on success, discarding the staging area on exit.
-
-    A private directory on the destination filesystem also isolates SQLite
-    journals and error reports. Callers own streaming, flushing and closing.
-    """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        dir=path.parent, prefix=f".{path.name}."
-    ) as folder:
-        temporary = Path(folder) / path.name
-        temporary.touch(mode=0o600)
-        yield temporary
-        os.replace(temporary, path)
-
-
-def write_json_atomic(path, data):
-    """Close a temporary file before replacing the destination."""
-    path = Path(path)
-    with atomic_output(path) as temporary:
-        opener = gzip.open if path.suffix.lower() == ".gz" else open
-        with opener(temporary, "wt", encoding="utf-8") as stream:
-            json.dump(data, stream, indent=2, allow_nan=False)
-            stream.write("\n")
-
-
 def _resolve_csv_column(fieldnames: list[str] | None, column: str) -> str:
     """Resolve CSV column name with a case-insensitive fallback."""
     if not fieldnames:
@@ -787,16 +742,10 @@ class RawReactionReader:
 
     def iter_chunks(self, chunk_size: int) -> Iterator[tuple[int, list]]:
         """Yield ``(offset, items)`` chunks of up to *chunk_size* records."""
-        chunk: list = []
         offset = 0
-        for item in self:
-            chunk.append(item)
-            if len(chunk) == chunk_size:
-                yield offset, chunk
-                offset += len(chunk)
-                chunk = []
-        if chunk:
-            yield offset, chunk
+        for items in chunked(self, chunk_size):
+            yield offset, items
+            offset += len(items)
 
     def __enter__(self):
         return self

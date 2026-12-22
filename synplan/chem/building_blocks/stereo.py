@@ -2,8 +2,7 @@
 
 from functools import lru_cache
 
-from chython import inchi_key, smiles
-from chython.containers import MoleculeContainer
+from chython import inchi_key
 from frozendict import frozendict
 
 from synplan.chem.building_blocks.core import (
@@ -12,6 +11,7 @@ from synplan.chem.building_blocks.core import (
     catalogue_from_blocks,
     match_building_blocks,
 )
+from synplan.chem.building_blocks.preparation import read_stock_molecule
 from synplan.chem.mapping import (
     MappingBudgetExceeded,
     backend_preparation,
@@ -28,9 +28,9 @@ from synplan.chem.stereo import (
 @lru_cache(maxsize=8192)
 def record_molecule(smiles_text, key):
     with backend_preparation():
-        candidate = smiles(smiles_text, strict_stereo=True)
-        if not isinstance(candidate, MoleculeContainer):
-            raise ValueError("catalogue record must contain a molecule")
+        candidate = read_stock_molecule(
+            smiles_text, error="catalogue record must contain a molecule"
+        )
         candidate.thiele()
         if inchi_key(candidate) != key:
             raise ValueError("catalogue record SMILES and InChIKey disagree")

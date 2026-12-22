@@ -12,7 +12,7 @@ from chython.exceptions import InvalidAromaticRing
 from chython.periodictable.base.synthon import BIVALENT_LABELS
 
 from synplan.chem.synthon.config import SynthonConfig, load_data
-from synplan.chem.synthon.stock import label_keys
+from synplan.chem.synthon.stock import index_by_label
 
 Key = tuple[str, bool, str]
 
@@ -253,17 +253,10 @@ class Enumerator:
                 except (InvalidAromaticRing, FormulaDrift):
                     continue  # an impossible ring, or one whose formula would not add up
 
-    def _index(self, synthons: Iterable[str]) -> dict[Key, list[str]]:
-        index: dict[Key, list[str]] = {}
-        for smi in synthons:
-            for key in set(label_keys(synthon_smiles(smi))):
-                index.setdefault(key, []).append(smi)
-        return index
-
     def enumerate_library(self, synthons: Iterable[str]) -> Iterator[MoleculeContainer]:
         """Unconstrained forward synthesis: grow a molecule until it has no open labels left."""
         pool = list(synthons)
-        index = self._index(pool)
+        index = index_by_label(pool)
         deadline = self._deadline()
         emitted = 0
         seen: set[str] = set()

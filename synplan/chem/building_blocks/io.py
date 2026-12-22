@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import gzip
-import json
 import logging
 import os
 import shutil
 import tempfile
 from contextlib import closing
 from dataclasses import dataclass
-from io import TextIOWrapper
-from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -29,18 +25,18 @@ from synplan.chem.utils import (
 from synplan.utils.files import (
     MoleculeReader,
     MoleculeWriter,
-    atomic_output,
     count_sdf_records,
     count_smiles_records,
     iter_csv_smiles,
     iter_sdf_text_blocks,
     iter_smiles,
 )
-from synplan.utils.parallel import chunked
+from synplan.utils.io import write_grouped_json_atomic
+from synplan.utils.parallel import chunked, map_batches
 
 from .core import BuildingBlockCatalogue
 from .database import build_catalogue, load_building_block_catalogue
-from .preparation import is_prepared_catalogue, is_vendor_tsv, map_batches
+from .preparation import is_prepared_catalogue, is_vendor_tsv
 from .preparation import mcule_to_cxsmiles as mcule_to_cxsmiles
 
 
@@ -211,34 +207,6 @@ def standardize_building_blocks(
     return output_file
 
 
-def _write_json_atomic(path: Path, records) -> None:
-    with atomic_output(path) as temporary, temporary.open("wb") as handle:
-        stream = (
-            gzip.GzipFile(
-                fileobj=handle, mode="wb", filename="", mtime=0, compresslevel=6
-            )
-            if path.suffix.lower() == ".gz"
-            else handle
-        )
-        with TextIOWrapper(stream, encoding="utf-8", newline="\n") as text:
-            text.write("{")
-            for index, (key, group) in enumerate(
-                groupby(records, key=lambda item: item[0])
-            ):
-                # SQLite records() has already decoded and normalized each material.
-                values = [value for _, value in group]
-                if index:
-                    text.write(",")
-                text.write(json.dumps(key) + ":")
-                json.dump(
-                    values[0] if len(values) == 1 else values,
-                    text,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-            text.write("}\n")
-
-
 def copy_catalogue_errors(database, error_path):
     errors = Path(f"{database}.errors.tsv")
     if errors.exists():
@@ -271,7 +239,7 @@ def standardize_building_block_catalogue(
             if database != source:
                 build_catalogue(source, database, num_workers=num_workers)
             with closing(load_building_block_catalogue(database)) as stock:
-                _write_json_atomic(output, stock.records())
+                write_grouped_json_atomic(output, stock.records())
             error_path.unlink(missing_ok=True)
         finally:
             copy_catalogue_errors(database, error_path)

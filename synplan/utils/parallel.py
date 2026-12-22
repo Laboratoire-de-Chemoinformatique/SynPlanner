@@ -432,6 +432,16 @@ def graceful_shutdown() -> Generator[threading.Event, None, None]:
 # ---------------------------------------------------------------------------
 
 
+def map_batches(batches, worker, num_workers, *, ordered=False):
+    """Map lazily in-process or stream batches through the worker pool."""
+    if num_workers < 1:
+        raise ValueError("num_workers must be >= 1")
+    if num_workers == 1:
+        return map(worker, batches)
+    options = {"ordered": True, "timeout": 0} if ordered else {}
+    return process_pool_map_stream(batches, worker, max_workers=num_workers, **options)
+
+
 def chunked(iterable: Iterable, size: int) -> Iterator[list]:
     """Yield successive chunks of *size* items from *iterable*."""
     chunk: list = []
