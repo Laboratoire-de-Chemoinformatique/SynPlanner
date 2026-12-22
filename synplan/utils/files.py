@@ -17,6 +17,7 @@ from chython.containers import CGRContainer, MoleculeContainer, ReactionContaine
 from chython.exceptions import MappingError
 
 from synplan.chem.stereo import parse_smiles_preserving_stereo
+from synplan.utils.parallel import chunked
 from synplan.utils.stereo_io import RDFRead, RDFWrite, SDFRead, SDFWrite
 
 if TYPE_CHECKING:
@@ -470,22 +471,32 @@ def read_json(path):
         return json.load(stream)
 
 
-def write_json_atomic(path, data):
-    """Close a temporary sibling before replacing the destination."""
+@contextlib.contextmanager
+def atomic_output(path: str | Path) -> Iterator[Path]:
+    """Publish a closed file on success, discarding the staging area on exit.
+
+    A private directory on the destination filesystem also isolates SQLite
+    journals and error reports. Callers own streaming, flushing and closing.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, prefix=f".{path.name}.", delete=False
-    ) as stream:
-        temporary = Path(stream.name)
-    try:
+    with tempfile.TemporaryDirectory(
+        dir=path.parent, prefix=f".{path.name}."
+    ) as folder:
+        temporary = Path(folder) / path.name
+        temporary.touch(mode=0o600)
+        yield temporary
+        os.replace(temporary, path)
+
+
+def write_json_atomic(path, data):
+    """Close a temporary file before replacing the destination."""
+    path = Path(path)
+    with atomic_output(path) as temporary:
         opener = gzip.open if path.suffix.lower() == ".gz" else open
         with opener(temporary, "wt", encoding="utf-8") as stream:
             json.dump(data, stream, indent=2, allow_nan=False)
             stream.write("\n")
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _resolve_csv_column(fieldnames: list[str] | None, column: str) -> str:
@@ -536,15 +547,7 @@ def iter_smiles_records(path: str | Path) -> Iterator[str]:
 
 def iter_smiles_blocks(path: str | Path, records_per_block: int) -> Iterator[list[str]]:
     """Yield SMILES lists of up to `records_per_block` items from file."""
-    step = max(1, records_per_block)
-    block: list[str] = []
-    for smi in iter_smiles(path):
-        block.append(smi)
-        if len(block) == step:
-            yield block
-            block = []
-    if block:
-        yield block
+    yield from chunked(iter_smiles(path), max(1, records_per_block))
 
 
 def iter_csv_smiles(
@@ -595,17 +598,10 @@ def iter_csv_smiles_blocks(
     smiles_column: str = "SMILES",
 ) -> Iterator[list[str]]:
     """Yield SMILES lists of up to `records_per_block` items from a CSV/CSV.GZ file."""
-    step = max(1, records_per_block)
-    block: list[str] = []
-    for smi in iter_csv_smiles(
+    records = iter_csv_smiles(
         path, header=header, delimiter=delimiter, smiles_column=smiles_column
-    ):
-        block.append(smi)
-        if len(block) == step:
-            yield block
-            block = []
-    if block:
-        yield block
+    )
+    yield from chunked(records, max(1, records_per_block))
 
 
 def count_rdf_records(path: str | Path) -> int:

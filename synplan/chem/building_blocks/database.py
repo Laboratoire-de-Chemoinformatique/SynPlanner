@@ -12,14 +12,17 @@ import os
 import shutil
 import sqlite3
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
 from importlib.metadata import version
 from pathlib import Path
 
 from frozendict import frozendict
 
-from .core import BuildingBlock
+from synplan.utils.files import atomic_output
+
+from . import preparation
+from .core import BuildingBlock, merge_records
 
 logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 2
@@ -96,10 +99,10 @@ class SQLiteBuildingBlockCatalogue(Mapping[str, tuple[BuildingBlock, ...]]):
 
             @functools.lru_cache(maxsize=8192)
             def lookup(prefix):
-                from .io import _validate_record
-
                 return tuple(
-                    _validate_record(key, json.loads(record), context=str(self._path))
+                    BuildingBlock.from_record(
+                        key, json.loads(record), context=str(self._path)
+                    )
                     for key, record in connection.execute(
                         f"SELECT inchikey, {self._record_sql} FROM blocks "
                         "WHERE inchikey>=? AND inchikey<? ORDER BY rowid",
@@ -132,8 +135,6 @@ class SQLiteBuildingBlockCatalogue(Mapping[str, tuple[BuildingBlock, ...]]):
 
     def records(self):
         """Stream grouped JSON records without loading stock or repeating chemistry."""
-        from .io import _validate_record
-
         for key, records in self._reader().connection.execute(
             f"SELECT inchikey,json_group_array(json({self._record_sql})) FROM blocks "
             "GROUP BY inchikey ORDER BY min(rowid)"
@@ -141,7 +142,9 @@ class SQLiteBuildingBlockCatalogue(Mapping[str, tuple[BuildingBlock, ...]]):
             for record in json.loads(records):
                 yield (
                     key,
-                    _validate_record(key, record, context=str(self._path)).to_record(),
+                    BuildingBlock.from_record(
+                        key, record, context=str(self._path)
+                    ).to_record(),
                 )
 
     def close(self) -> None:
@@ -178,32 +181,60 @@ def _source_token(path: Path):
     return _signature(path), _signature(metadata) if metadata else None, _versions()
 
 
-def _rows(records, *, context):
-    from .io import _validate_record
-
-    for key, record in records:
-        block = _validate_record(key, record, context=context)
+def _rows(blocks: Iterable[BuildingBlock]):
+    for block in blocks:
         yield (
             block.inchikey,
             json.dumps(block.to_record(), separators=(",", ":")),
-            json.dumps(
-                [block.stereo_type, block.smiles if "|" in block.smiles else ""]
+            json.dumps(block.material_variant),
+        )
+
+
+def _index_blocks(connection, source, prepared, num_workers, writer):
+    """Index prepared identities strictly; only raw rows may add offers."""
+    connection.execute(
+        "CREATE TABLE blocks (inchikey TEXT NOT NULL, record TEXT NOT NULL, "
+        "variant TEXT NOT NULL, UNIQUE(inchikey, variant))"
+    )
+    insert = "INSERT INTO blocks VALUES (?, ?, ?)"
+    if prepared:
+        batches = ((preparation.iter_prepared_catalogue(source), ()),)
+    else:
+        connection.create_function(
+            "merge_records",
+            2,
+            lambda old, new: json.dumps(
+                merge_records(json.loads(old), json.loads(new)), separators=(",", ":")
             ),
         )
+        insert += (
+            " ON CONFLICT(inchikey,variant) DO UPDATE SET "
+            "record=merge_records(blocks.record,excluded.record)"
+        )
+        batches = preparation.prepare_catalogue_batches(source, num_workers)
+    error_count = 0
+    try:
+        for blocks, errors in batches:
+            writer.writerows(errors)
+            error_count += len(errors)
+            connection.executemany(insert, _rows(blocks))
+    except sqlite3.IntegrityError as error:
+        raise ValueError(f"{source}: duplicate InChIKey") from error
+    records, buckets = connection.execute(
+        "SELECT count(*), count(DISTINCT substr(inchikey,1,14)) FROM blocks"
+    ).fetchone()
+    if not records and not prepared and not error_count:
+        writer.writerow((1, "catalogue contains no data rows"))
+        error_count = 1
+    return records, buckets, error_count
 
 
 def build_catalogue(source: Path, output: Path, *, num_workers: int = 1) -> Path:
     """Stream validated JSON or ordered raw TSV batches to an atomic SQLite file.
 
     Prepared-file defects reject the artifact. Raw-row errors are reported while
-    valid rows retain the first SMILES and minimum positive price per vendor.
+    valid rows retain the first SMILES and distinct supplier offers per material.
     """
-    from .io import (
-        _atomic_output,
-        _iter_prepared_catalogue,
-        _merge_records,
-        _prepare_catalogue_batches,
-    )
 
     source, output = Path(source).resolve(strict=True), Path(output).resolve()
     if source == output:
@@ -230,8 +261,7 @@ def build_catalogue(source: Path, output: Path, *, num_workers: int = 1) -> Path
     ).hexdigest()
     logger.info("Preparing SQLite building blocks from %s", source)
     errors = output.with_name(output.name + ".errors.tsv")
-    error_count = 0
-    with _atomic_output(output) as temporary:
+    with atomic_output(output) as temporary:
         error_temporary = temporary.with_name(errors.name)
         error_temporary.touch(mode=0o600)
         with (
@@ -240,40 +270,11 @@ def build_catalogue(source: Path, output: Path, *, num_workers: int = 1) -> Path
             connection,
         ):
             connection.execute("PRAGMA cache_size=-8192")
-            connection.execute(
-                "CREATE TABLE blocks (inchikey TEXT NOT NULL, record TEXT NOT NULL, variant TEXT NOT NULL, UNIQUE(inchikey, variant))"
-            )
-            insert = "INSERT INTO blocks VALUES (?, ?, ?)"
             writer = csv.writer(error_handle, delimiter="\t", lineterminator="\n")
             writer.writerow(("line_number", "error"))
-            if prepared:
-                batches = ((_iter_prepared_catalogue(source), ()),)
-            else:
-                connection.create_function(
-                    "merge_records",
-                    2,
-                    lambda old, new: json.dumps(
-                        _merge_records(json.loads(old), json.loads(new)),
-                        separators=(",", ":"),
-                    ),
-                )
-                insert += " ON CONFLICT(inchikey,variant) DO UPDATE SET record=merge_records(blocks.record,excluded.record)"
-                batches = _prepare_catalogue_batches(source, num_workers)
-            try:
-                for batch_records, batch_errors in batches:
-                    writer.writerows(batch_errors)
-                    error_count += len(batch_errors)
-                    connection.executemany(
-                        insert, _rows(batch_records, context=str(source))
-                    )
-            except sqlite3.IntegrityError as error:
-                raise ValueError(f"{source}: duplicate InChIKey") from error
-            records, buckets = connection.execute(
-                "SELECT count(*), count(DISTINCT substr(inchikey,1,14)) FROM blocks"
-            ).fetchone()
-            if not records and not prepared and not error_count:
-                writer.writerow((1, "catalogue contains no data rows"))
-                error_count = 1
+            records, buckets, error_count = _index_blocks(
+                connection, source, prepared, num_workers, writer
+            )
             if records and _source_token(source) != before:
                 raise ValueError(
                     f"{source}: source changed during catalogue preparation; retry"
@@ -346,9 +347,7 @@ def load_building_block_catalogue(
         destination = root / f"{token}.sqlite"
         if not destination.exists():
             if path.name.lower().endswith(".sqlite.gz"):
-                from .io import _atomic_output
-
-                with _atomic_output(destination) as temporary:
+                with atomic_output(destination) as temporary:
                     with (
                         gzip.open(path, "rb") as source,
                         temporary.open("wb") as output,

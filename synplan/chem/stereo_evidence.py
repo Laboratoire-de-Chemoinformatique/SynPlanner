@@ -150,27 +150,11 @@ def review_stereo_route(
         if not (belongs and obligation["reason"] in REVIEWABLE_STEREO_REASONS):
             remaining.append(obligation)
     if not remaining and reviewed.connectivity_solved:
-        from frozendict import frozendict
-
-        from synplan.chem.building_blocks import BuildingBlock
+        from synplan.chem.building_blocks.stereo import catalogue_from_selected_stock
         from synplan.chem.reaction.routes.stereo import audit_stereo_inheritance
 
         if catalogue is None:
-            buckets = {}
-            for leaf in reviewed.leaves():
-                record = leaf.meta.get("selected_stock")
-                if record:
-                    block = BuildingBlock(
-                        record["smiles"],
-                        record["inchikey"],
-                        True,
-                        tuple(
-                            frozendict(source) for source in record.get("sources", ())
-                        ),
-                        record.get("stereo_type", ""),
-                    )
-                    buckets.setdefault(block.inchikey[:14], []).append(block)
-            catalogue = frozendict({k: tuple(v) for k, v in buckets.items()})
+            catalogue = catalogue_from_selected_stock(reviewed.leaves())
         audit = audit_stereo_inheritance(
             reviewed,
             reviewed.target,

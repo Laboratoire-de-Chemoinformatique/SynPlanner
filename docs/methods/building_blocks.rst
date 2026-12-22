@@ -7,8 +7,10 @@ retrosynthetic planning.
 It uses Chython Standard InChIKeys throughout; the catalogue and MCTS identity
 path do not convert molecules through RDKit.
 
-Building-block format dispatch, loading and preparation live in
-``synplan.chem.building_blocks.io``; SQLite storage lives in the same package.
+Within ``synplan.chem.building_blocks``, ``io`` dispatches formats and streams
+exports. ``preparation`` reads vendor TSV or prepared JSON, ``core`` decodes and
+encodes the material records, and ``database`` indexes them in SQLite. This
+keeps prepared reads independent of raw-stock chemistry.
 The existing ``synplan.utils.loading.load_building_blocks`` import is an alias,
 and ``synplan.chem.utils.standardize_building_blocks`` delegates to that package.
 
@@ -55,7 +57,7 @@ and offers; it never recomputes their chemistry. Invalid prepared records reject
 the whole build. SQLite metadata records the schema/preparation versions, source
 SHA-256, release identity, record counts and original ``meta.yaml`` text. A
 downloaded SQLite release opens directly and does not need the JSON source.
-Compress it for transfer if useful, then decompress once before opening it.
+The loader decompresses ``.sqlite.gz`` releases once into its cache.
 
 Preparation
 ===========
@@ -83,24 +85,26 @@ process. Batches are merged in source order so duplicate handling and error
 reports are identical for sequential and parallel preparation. In a Python
 script, call parallel preparation inside ``if __name__ == "__main__":``.
 
-The output extension selects the behavior. ``.json`` and ``.json.gz`` expect a
-TSV or TSV.GZ with exactly one case-insensitive ``SMILES`` column and one or more
-``*_ppg`` columns. Other supported molecular output formats retain the legacy
-canonical-SMILES standardization path.
+To prepare ``.json`` or ``.json.gz`` from raw stock, supply a TSV or TSV.GZ with
+exactly one case-insensitive ``SMILES`` column and either a ``sources`` column
+containing JSON lists of offers, one or more ``*_ppg`` columns, or both.
+Prepared JSON and SQLite can also be exported as JSON without repeating chemistry.
+Other supported molecular output formats retain the legacy canonical-SMILES
+standardization path.
 
 ``.sqlite`` accepts either that raw vendor TSV/TSV.GZ or prepared JSON/JSON.GZ.
 The same CLI and ``num_workers`` option apply. Raw TSV preparation computes
 identities once and merges duplicate offers on disk. Calling
 ``load_building_blocks("vendor.tsv", num_workers=8)`` also prepares and caches
-TSV files with ``*_ppg`` headers automatically, preserving their offers.
+TSV files with ``sources`` or ``*_ppg`` headers automatically, preserving their offers.
 
 JSON preparation parses and canonicalizes with stereo enabled, removes the
 ``_ppg`` suffix from vendor names, and omits blank and zero prices. A negative,
-non-finite, or non-numeric price rejects its complete row. Duplicate full
-InChIKeys retain the first canonical SMILES and merge the minimum positive
-price per vendor. This is deliberate: Standard InChI may merge some tautomeric
-representations, and the initial implementation does not preserve their
-alternative SMILES.
+non-finite, or non-numeric price rejects its complete row. For each full
+InChIKey and material variant, duplicate raw rows retain the first canonical
+SMILES and merge distinct offers in source order. The record's price is the
+minimum across those offers. Different ``stereo_type`` declarations or distinct
+CXSMILES annotations can describe different materials under the same key.
 
 Raw preparation checks that the saved SMILES parses strictly and retains its
 full InChIKey. Unreadable or identity-changing output is reported as a rejected
@@ -114,17 +118,23 @@ row succeeds, the error report is written, an existing output is left
 untouched, and preparation raises ``ValueError``. A clean run removes a stale
 error report.
 
-The on-disk shape is:
+The JSON file is a single object keyed by full InChIKey. A key maps to one
+record or a list of material variants. For example:
 
 .. code-block:: json
 
     {
       "LFQSCWFLJHTTHZ-UHFFFAOYSA-N": {
         "smiles": "CCO",
-        "vendors": {"LN": 13.0},
+        "sources": [{"vendor": "LN", "ppg": "13.0"}],
         "has_stereo": false
       }
     }
+
+Legacy ``vendors`` price maps are still read from JSON and version 1 SQLite.
+They are converted to ``sources`` on read. A matching vendor and price already
+in ``sources`` retains its supplier ID rather than adding a second offer.
+Prepared input with duplicate keys for the same variant is rejected.
 
 Runtime catalogue and MCTS identity
 ===================================
@@ -139,8 +149,8 @@ arbitrary stereoisomer.
 
 Each reader uses an 8 MiB SQLite page cache and an LRU of 8,192 prefix buckets,
 including misses. Records are decoded only on lookup. ``len(catalogue)`` gives
-the number of prefixes; ``catalogue.record_count`` gives the number of full
-identities. Explicit iteration and mapping equality visit the entire stock;
+the number of prefixes; ``catalogue.record_count`` counts material records,
+including variants. Explicit iteration and mapping equality visit the entire stock;
 tree initialization, matching, costing and report generation do not.
 
 Prepare once in the parent before launching parallel searches. Spawned processes

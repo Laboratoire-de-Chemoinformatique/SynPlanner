@@ -1,6 +1,7 @@
 import gzip
 import json
 import logging
+import os
 from importlib import import_module
 
 import pytest
@@ -11,6 +12,7 @@ from synplan.chem.building_blocks import (
     SQLiteBuildingBlockCatalogue,
     load_building_block_catalogue,
     match_building_blocks,
+    preparation,
 )
 from synplan.chem.building_blocks import io as catalogue_io
 from synplan.chem.utils import standardize_building_blocks
@@ -139,12 +141,9 @@ def test_prepared_gzip_catalogue_loads_without_repeating_chemistry(
     def unexpected_preparation(*args, **kwargs):
         pytest.fail("Prepared catalogues must not repeat chemistry or InChI generation")
 
-    for name in (
-        "smiles",
-        "safe_canonicalization",
-        "inchi_key",
-        "standardize_smiles_batch",
-    ):
+    for name in ("smiles", "safe_canonicalization", "inchi_key"):
+        monkeypatch.setattr(preparation, name, unexpected_preparation)
+    for name in ("safe_canonicalization", "standardize_smiles_batch"):
         monkeypatch.setattr(catalogue_io, name, unexpected_preparation)
     expected = load_building_block_catalogue(plain)
     actual = load_building_blocks(compressed)
@@ -256,20 +255,20 @@ def test_partial_publication_preserves_json_if_atomic_replace_fails(
     output = tmp_path / ("blocks.json.gz" if compressed else "blocks.json")
     source.write_text("SMILES\tLN_ppg\nCCO\t2\nCCN\tbad-price\n")
     output.write_text('{"old":true}\n')
-    real_replace = catalogue_io.os.replace
+    real_replace = os.replace
 
     def fail_json_replace(source_path, destination_path):
         if destination_path == output:
             raise OSError("simulated atomic publication failure")
         real_replace(source_path, destination_path)
 
-    monkeypatch.setattr(catalogue_io.os, "replace", fail_json_replace)
+    monkeypatch.setattr(os, "replace", fail_json_replace)
 
     with pytest.raises(OSError, match="simulated atomic publication failure"):
         standardize_building_blocks(str(source), str(output))
 
     assert output.read_text() == '{"old":true}\n'
-    assert not tuple(tmp_path.glob(".blocks.json.*.tmp"))
+    assert not tuple(tmp_path.glob(f".{output.name}.*"))
 
 
 def test_clean_run_removes_a_stale_error_report(tmp_path):

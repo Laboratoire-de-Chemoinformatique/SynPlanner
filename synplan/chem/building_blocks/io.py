@@ -3,32 +3,23 @@
 from __future__ import annotations
 
 import contextlib
-import csv
 import functools
 import gzip
 import json
 import logging
-import math
 import os
-import re
 import shutil
 import tempfile
-from contextlib import closing, contextmanager
-from decimal import Decimal
+from contextlib import closing
 from io import TextIOWrapper
 from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-import ijson
 import yaml
-from chython import inchi_key, smiles
-from chython.containers import MoleculeContainer
 from chython.files.SDFrw import SDFRead
-from frozendict import frozendict
 from tqdm.auto import tqdm
 
-from synplan.chem.stereo import has_stereo, has_stereo_groups
 from synplan.chem.utils import (
     safe_canonicalization,
     standardize_sdf_text,
@@ -37,6 +28,7 @@ from synplan.chem.utils import (
 from synplan.utils.files import (
     MoleculeReader,
     MoleculeWriter,
+    atomic_output,
     count_sdf_records,
     count_smiles_records,
     iter_csv_smiles,
@@ -45,12 +37,12 @@ from synplan.utils.files import (
     iter_smiles,
     iter_smiles_blocks,
 )
-from synplan.utils.parallel import chunked, process_pool_map_stream
+from synplan.utils.parallel import process_pool_map_stream
 
-from .core import BuildingBlock, BuildingBlockCatalogue
+from .core import BuildingBlockCatalogue
 from .database import build_catalogue, load_building_block_catalogue
-
-logger = logging.getLogger(__name__)
+from .preparation import is_vendor_tsv
+from .preparation import mcule_to_cxsmiles as mcule_to_cxsmiles
 
 
 def load_building_blocks(
@@ -82,14 +74,11 @@ def load_building_blocks(
 
     building_blocks_path = Path(building_blocks_path).resolve()
     suffixes = "".join(building_blocks_path.suffixes).lower()
-    vendor_tsv = False
-    if header and suffixes.endswith((".tsv", ".tsv.gz")):
-        opener = gzip.open if suffixes.endswith(".gz") else open
-        with opener(building_blocks_path, "rt", encoding="utf-8", newline="") as stream:
-            columns = next(csv.reader(stream, delimiter="\t"), ())
-        vendor_tsv = "sources" in columns or any(
-            column.casefold().endswith("_ppg") for column in columns
-        )
+    vendor_tsv = (
+        header
+        and suffixes.endswith((".tsv", ".tsv.gz"))
+        and is_vendor_tsv(building_blocks_path)
+    )
     if suffixes.endswith((".json", ".json.gz", ".sqlite", ".sqlite.gz")) or vendor_tsv:
         return load_building_block_catalogue(
             building_blocks_path, num_workers=1 if num_workers is None else num_workers
@@ -119,96 +108,59 @@ def _load_smiles_building_blocks(
     smiles_column,
 ):
     suffixes = "".join(building_blocks_path.suffixes).lower()
-    is_csv = suffixes.endswith(".csv") or suffixes.endswith(".csv.gz")
-    is_tsv = suffixes.endswith(".tsv") or suffixes.endswith(".tsv.gz")
-    if is_tsv:
-        is_csv = True
-        delimiter = "\t"
     suffix = building_blocks_path.suffix.lower()
-    if not is_csv and suffix not in {".smi", ".smiles", ".sdf"}:
+    table = suffixes.endswith((".csv", ".csv.gz", ".tsv", ".tsv.gz"))
+    if not table and suffix not in {".smi", ".smiles", ".sdf"}:
         raise ValueError(
             f"Unsupported building blocks file extension: '{building_blocks_path.name}'. "
             "Supported: .smi, .smiles, .sdf, .csv, .csv.gz, .tsv, .tsv.gz, .json, .json.gz"
         )
-
-    building_blocks_smiles = set()
-    if standardize:
-        if num_workers is None:
-            num_workers = max(1, os.cpu_count() - 1)
-        if num_workers < 1:
-            raise ValueError("num_workers must be >= 1")
-
-        if suffix in {".smi", ".smiles"}:
-            total = count_smiles_records(building_blocks_path) if not silent else None
-            step = max(1, chunksize or 1000)
-
-            progress_iter = _building_blocks_progress(total, silent=silent)
-            for out in _map_blocks(
-                iter_smiles_blocks(building_blocks_path, step),
-                standardize_smiles_batch,
-                num_workers=num_workers,
-            ):
-                if out:
-                    building_blocks_smiles.update(out)
-                    if progress_iter is not None:
-                        progress_iter.update(len(out))
-            if progress_iter is not None:
-                progress_iter.close()
-
-        elif is_csv:
-            step = max(1, chunksize or 1000)
-            progress_iter = _building_blocks_progress(None, silent=silent)
-            blocks = iter_csv_smiles_blocks(
-                building_blocks_path,
-                step,
-                header=header,
-                delimiter=delimiter,
-                smiles_column=smiles_column,
-            )
-            for out in _map_blocks(
-                blocks, standardize_smiles_batch, num_workers=num_workers
-            ):
-                if out:
-                    building_blocks_smiles.update(out)
-                    if progress_iter is not None:
-                        progress_iter.update(len(out))
-            if progress_iter is not None:
-                progress_iter.close()
-
-        elif suffix == ".sdf":
-            n = count_sdf_records(building_blocks_path) if not silent else None
-            step = max(1, chunksize or 5000)
-            blocks = iter_sdf_text_blocks(building_blocks_path, step)
-
-            progress = _building_blocks_progress(n, silent=silent)
-            for chunk_out in _map_blocks(
-                blocks, standardize_sdf_text, num_workers=num_workers
-            ):
-                if chunk_out:
-                    building_blocks_smiles.update(chunk_out)
-                    if progress is not None:
-                        progress.update(len(chunk_out))
-            if progress is not None:
-                progress.close()
-    else:
-        if suffix in {".smi", ".smiles"}:
-            for smiles in iter_smiles(building_blocks_path):
-                building_blocks_smiles.add(smiles)
-        elif is_csv:
-            for smiles in iter_csv_smiles(
-                building_blocks_path,
-                header=header,
-                delimiter=delimiter,
-                smiles_column=smiles_column,
-            ):
-                building_blocks_smiles.add(smiles)
-        elif suffix == ".sdf":
+    options = {
+        "header": header,
+        "delimiter": "\t" if suffixes.endswith((".tsv", ".tsv.gz")) else delimiter,
+        "smiles_column": smiles_column,
+    }
+    if not standardize:
+        if table:
+            return frozenset(iter_csv_smiles(building_blocks_path, **options))
+        if suffix == ".sdf":
+            stock = set()
             with SDFRead(str(building_blocks_path)) as sdf:
                 for mol in sdf:
                     with contextlib.suppress(Exception):
-                        building_blocks_smiles.add(str(mol))
+                        stock.add(str(mol))
+            return frozenset(stock)
+        return frozenset(iter_smiles(building_blocks_path))
 
-    return frozenset(building_blocks_smiles)
+    if num_workers is None:
+        num_workers = max(1, os.cpu_count() - 1)
+    if num_workers < 1:
+        raise ValueError("num_workers must be >= 1")
+    step = max(1, chunksize or (5000 if suffix == ".sdf" else 1000))
+    worker = standardize_smiles_batch
+    if table:
+        total = None
+        blocks = iter_csv_smiles_blocks(building_blocks_path, step, **options)
+    elif suffix == ".sdf":
+        total = count_sdf_records(building_blocks_path) if not silent else None
+        blocks = iter_sdf_text_blocks(building_blocks_path, step)
+        worker = standardize_sdf_text
+    else:
+        total = count_smiles_records(building_blocks_path) if not silent else None
+        blocks = iter_smiles_blocks(building_blocks_path, step)
+
+    stock = set()
+    progress = _building_blocks_progress(total, silent=silent)
+    try:
+        for batch in _map_blocks(blocks, worker, num_workers=num_workers):
+            if batch:
+                stock.update(batch)
+                if progress is not None:
+                    progress.update(len(batch))
+    finally:
+        if progress is not None:
+            progress.close()
+    return frozenset(stock)
 
 
 def standardize_building_blocks(
@@ -286,21 +238,8 @@ def _map_blocks(blocks, worker_fn, *, num_workers: int):
     yield from process_pool_map_stream(blocks, worker_fn, max_workers=num_workers)
 
 
-@contextmanager
-def _atomic_output(path: Path):
-    """Publish a closed file on success; discard temporary files on every exit."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        dir=path.parent, prefix=f".{path.name}."
-    ) as folder:
-        temporary = Path(folder) / path.name
-        temporary.touch(mode=0o600)
-        yield temporary
-        os.replace(temporary, path)
-
-
 def _write_json_atomic(path: Path, records) -> None:
-    with _atomic_output(path) as temporary, temporary.open("wb") as handle:
+    with atomic_output(path) as temporary, temporary.open("wb") as handle:
         stream = (
             gzip.GzipFile(
                 fileobj=handle, mode="wb", filename="", mtime=0, compresslevel=6
@@ -313,10 +252,8 @@ def _write_json_atomic(path: Path, records) -> None:
             for index, (key, group) in enumerate(
                 groupby(records, key=lambda item: item[0])
             ):
-                values = [
-                    _validate_record(key, value, context=str(path)).to_record()
-                    for _, value in group
-                ]
+                # SQLite records() has already decoded and normalized each material.
+                values = [value for _, value in group]
                 if index:
                     text.write(",")
                 text.write(json.dumps(key) + ":")
@@ -327,17 +264,6 @@ def _write_json_atomic(path: Path, records) -> None:
                     separators=(",", ":"),
                 )
             text.write("}\n")
-
-
-def _merge_records(existing, incoming):
-    """Keep the first spelling and distinct source offers."""
-    existing["has_stereo"] |= incoming["has_stereo"]
-    if incoming.get("sources"):
-        sources = existing.setdefault("sources", [])
-        sources.extend(
-            source for source in incoming["sources"] if source not in sources
-        )
-    return existing
 
 
 def standardize_building_block_catalogue(
@@ -373,284 +299,6 @@ def standardize_building_block_catalogue(
                 error_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(errors, error_path)
     return str(output)
-
-
-def _prepare_catalogue_batches(source: Path, num_workers: int):
-    try:
-        opener = gzip.open if source.suffix.lower() == ".gz" else open
-        stream = opener(source, "rt", encoding="utf-8", newline="")
-    except OSError as error:
-        raise ValueError(f"Could not read building-block TSV {source}") from error
-
-    with stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        header = tuple(reader.fieldnames or ())
-        smiles_columns = [name for name in header if name.casefold() == "smiles"]
-        price_columns = [name for name in header if name.casefold().endswith("_ppg")]
-        if len(smiles_columns) != 1:
-            raise ValueError(f"{source}: expected exactly one SMILES column")
-        if not price_columns and "sources" not in header:
-            raise ValueError(f"{source}: expected at least one *_ppg vendor column")
-        worker = functools.partial(
-            _prepare_catalogue_batch,
-            smiles_column=smiles_columns[0],
-            price_columns=price_columns,
-        )
-        batches = chunked(enumerate(reader, start=2), 1000)
-        results = (
-            map(worker, batches)
-            if num_workers == 1
-            else process_pool_map_stream(
-                batches, worker, max_workers=num_workers, ordered=True, timeout=0
-            )
-        )
-        yield from results
-
-
-def mcule_to_cxsmiles(smiles_text: str, stereo_type: str) -> tuple[str, str]:
-    """Return canonical CXSMILES and the Mcule material declaration; retain both.
-
-    REL/RAC link all depicted tetrahedral centres in one OR/AND group. E/Z stays
-    unchanged. UNK is not an OR group, and RAC's 1:1 ratio requires the declaration.
-    Plain SMILES cannot recover the distinction between wavy and unmarked centres
-    in a source drawing; unassigned centres are never assigned here.
-    """
-    kind = stereo_type.strip().lower().removesuffix(" (not confirmed)")
-    kind = {
-        "abs": "absolute",
-        "rel": "relative",
-        "rac": "racemic",
-        "unk": "unknown",
-    }.get(kind, kind)
-    if kind not in ("", "absolute", "relative", "racemic", "unknown", "unspecified"):
-        raise ValueError(f"Unknown Mcule stereo type: {stereo_type!r}")
-    if re.search(r"(?:\||,)r(?=[:,|])", smiles_text):
-        raise ValueError(
-            "Legacy CX r needs separate assessment; it is not a Mcule stereo type"
-        )
-    molecule = smiles(smiles_text, strict_stereo=True)
-    if not isinstance(molecule, MoleculeContainer):
-        raise ValueError("Mcule SMILES must describe a molecule")
-    if not kind and has_stereo(molecule):
-        kind = (
-            "unknown"  # Missing export metadata is not confirmation of absolute stock.
-        )
-    text = str(molecule)
-    group = {"relative": "o", "racemic": "&"}.get(kind)
-    centres = {n for n, atom in molecule.atoms() if atom.stereo is not None}
-    if has_stereo_groups(molecule):
-        groups = {molecule.atom(n).extended_stereo for n in centres}
-        if kind == "absolute" or (
-            group
-            and (
-                None in groups
-                or len(groups) != 1
-                or (next(iter(groups)) < 0) != (group == "o")
-            )
-        ):
-            raise ValueError(
-                "Existing CX groups conflict with the Mcule material declaration"
-            )
-        return text, kind
-    if group and centres:
-        if not centres <= molecule.stereogenic_tetrahedrons.keys():
-            raise ValueError(
-                "Mcule REL/RAC conversion supports tetrahedral centres only"
-            )
-        indices = ",".join(
-            str(i) for i, n in enumerate(molecule.smiles_atoms_order) if n in centres
-        )
-        annotation = f"{group}1:{indices}"
-        text = (
-            f"{text[:-1]},{annotation}|"
-            if text.endswith("|")
-            else f"{text} |{annotation}|"
-        )
-        text = str(smiles(text, strict_stereo=True))
-    return text, kind
-
-
-def _prepare_catalogue_batch(rows, *, smiles_column, price_columns):
-    records = []
-    errors = []
-    for line_number, row in rows:
-        try:
-            if None in row or any(value is None for value in row.values()):
-                raise ValueError("row does not match the header column count")
-            raw_smiles = row[smiles_column].strip()
-            if not raw_smiles:
-                raise ValueError("SMILES is empty")
-
-            sources = json.loads(row["sources"]) if row.get("sources") else []
-            for column in price_columns:
-                raw_price = row[column].strip()
-                if not raw_price:
-                    continue
-                try:
-                    price = float(raw_price)
-                except ValueError as error:
-                    raise ValueError(
-                        f"{column}: price {raw_price!r} is not numeric"
-                    ) from error
-                if not math.isfinite(price) or price < 0.0:
-                    raise ValueError(
-                        f"{column}: price {raw_price!r} must be finite and non-negative"
-                    )
-                vendor = column[: -len("_ppg")]
-                if price > 0.0 and not any(
-                    s.get("vendor") == vendor and float(s.get("ppg") or 0) == price
-                    for s in sources
-                ):
-                    sources.append({"vendor": vendor, "ppg": str(price)})
-
-            molecule = smiles(raw_smiles, strict_stereo=True)
-            if not isinstance(molecule, MoleculeContainer):
-                raise ValueError("SMILES does not describe one molecule")
-            molecule = safe_canonicalization(molecule, clean_stereo=False)
-            smiles_text = str(molecule)
-            key = inchi_key(molecule)
-            restored = smiles(smiles_text, strict_stereo=True)
-            if inchi_key(restored) != key:
-                raise ValueError("prepared SMILES changes identity when read back")
-            record = {
-                "smiles": smiles_text,
-                "sources": sources,
-                "has_stereo": has_stereo(molecule),
-            }
-            if row.get("stereo_type"):
-                record["stereo_type"] = row["stereo_type"].removesuffix(
-                    " (not confirmed)"
-                )
-            # The pinned reader ignores the legacy molecule-level CX r flag.
-            # Keep its supplier ID, but never promote it to absolute stock.
-            if re.search(r"(?:\||,)r(?=[:,|])", raw_smiles):
-                if not record.get("sources"):
-                    raise ValueError(
-                        "CX r requires source metadata for unassessed stock"
-                    )
-                record["stereo_type"] = "unknown"
-            record = _validate_record(
-                key, record, context=f"row {line_number}"
-            ).to_record()
-            records.append((key, record))
-        except Exception as error:
-            errors.append((line_number, str(error) or type(error).__name__))
-    return records, errors
-
-
-def _validate_record(key, raw_record, *, context):
-    """Validate stored fields without repeating molecular parsing or identity work."""
-    if not isinstance(key, str) or not re.fullmatch(r"[A-Z]{14}-[A-Z]{8}SA-[A-Z]", key):
-        raise ValueError(f"{context}: invalid Standard InChIKey {key!r}")
-    location = f"{context}:{key}"
-    if not isinstance(raw_record, dict):
-        raise ValueError(f"{location}: record must be a JSON object")
-    required = {"smiles", "has_stereo"}
-    if (
-        not required <= raw_record.keys()
-        or raw_record.keys()
-        - required
-        - {
-            "vendors",
-            "sources",
-            "stereo_type",
-        }
-        or not {"vendors", "sources"} & raw_record.keys()
-    ):
-        raise ValueError(
-            f"{location}: expected smiles, has_stereo, and vendors or sources fields"
-        )
-    canonical_smiles = raw_record["smiles"]
-    if not isinstance(canonical_smiles, str) or not canonical_smiles:
-        raise ValueError(f"{location}: smiles must be a non-empty string")
-    has_stereo = raw_record["has_stereo"]
-    if not isinstance(has_stereo, bool):
-        raise ValueError(f"{location}: has_stereo must be boolean")
-    stereo_type = raw_record.get("stereo_type", "")
-    if stereo_type not in (
-        "",
-        "absolute",
-        "relative",
-        "racemic",
-        "unknown",
-        "unspecified",
-    ):
-        raise ValueError(f"{location}: invalid stereo_type")
-    sources = raw_record.get("sources", [])
-    if not isinstance(sources, list):
-        raise ValueError(f"{location}: sources must be a list")
-    offers = []
-    for source in sources:
-        if (
-            not isinstance(source, dict)
-            or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in source.items()
-            )
-            or not source.get("vendor")
-            or not (source.get("id") or source.get("ppg"))
-        ):
-            raise ValueError(
-                f"{location}: each source needs vendor and id strings or a price"
-            )
-        source = {
-            k: v
-            for k, v in source.items()
-            if k not in {"smiles", "url", "lead_time", "availability"}
-        }
-        if source.get("ppg"):
-            price = float(source["ppg"])
-            if not math.isfinite(price) or price < 0:
-                raise ValueError(
-                    f"{location}: source price must be finite and non-negative"
-                )
-            if price == 0:
-                source.pop("ppg")
-                if not source.get("id"):
-                    continue
-        offers.append(source)
-    # Read old catalogue prices once into source offers; never retain the summary.
-    legacy_prices = raw_record.get("vendors", {})
-    if not isinstance(legacy_prices, dict):
-        raise ValueError(f"{location}: vendors must be a JSON object")
-    for vendor, raw_price in legacy_prices.items():
-        if not isinstance(vendor, str) or not vendor:
-            raise ValueError(f"{location}: vendor names must be non-empty strings")
-        if isinstance(raw_price, bool) or not isinstance(
-            raw_price, (int, float, Decimal)
-        ):
-            raise ValueError(f"{location}: {vendor} price must be numeric")
-        price = float(raw_price)
-        if not math.isfinite(price) or price <= 0:
-            raise ValueError(f"{location}: {vendor} price must be finite and positive")
-        if not any(
-            s["vendor"] == vendor and s.get("ppg") and float(s["ppg"]) == price
-            for s in offers
-        ):
-            offers.append({"vendor": vendor, "ppg": str(price)})
-    return BuildingBlock(
-        smiles=canonical_smiles,
-        inchikey=key,
-        has_stereo=has_stereo,
-        sources=tuple(frozendict(source) for source in offers),
-        stereo_type=stereo_type,
-    )
-
-
-def _iter_prepared_catalogue(path: Path):
-    opener = gzip.open if path.suffix.lower() == ".gz" else open
-    try:
-        with opener(path, "rb") as stream:
-            for key, record in ijson.kvitems(stream, ""):
-                if isinstance(record, list):
-                    if not record:
-                        raise ValueError(f"{path}: empty material variants for {key}")
-                    yield from ((key, item) for item in record)
-                else:
-                    yield key, record
-    except (OSError, EOFError, ijson.JSONError) as error:
-        raise ValueError(
-            f"Could not read building-block catalogue {path}: {error}"
-        ) from error
 
 
 def vendor_names(catalogue: Any) -> dict[str, str]:

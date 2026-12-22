@@ -1,11 +1,8 @@
 """Module containing functions for protocol of reaction rules extraction."""
 
-import json
-import logging
 import tempfile
-from collections import Counter, defaultdict, deque
-from importlib.metadata import version
-from io import TextIOWrapper
+from collections import Counter, deque
+from contextlib import ExitStack, closing
 from os.path import splitext
 from pathlib import Path
 
@@ -26,9 +23,9 @@ from synplan.chem.reaction.curation.reaction_result import (
     ExtractionBatchResult,
 )
 from synplan.chem.reaction.curation.standardizing import RemoveReagentsStandardizer
+from synplan.chem.reaction.rules import output as _results
 from synplan.chem.reaction.rules.config import RuleExtractionConfig
 from synplan.chem.reaction.rules.symmetry import needs_decollapsed_matches
-from synplan.chem.reaction.rules.vocabulary import file_digest
 from synplan.chem.stereo import (
     has_stereo,
     has_stereo_groups,
@@ -43,17 +40,18 @@ from synplan.chem.utils import (
 from synplan.utils.files import (
     RawReactionReader,
     extract_origin_fields,
-    load_rule_index_mapping_tsv,
     parse_reaction,
     tsv_safe,
-    write_error_row,
     write_error_tsv_header,
 )
 from synplan.utils.parallel import graceful_shutdown, process_pool_map_stream
 
-logger = logging.getLogger(__name__)
-
-RuleOccurrence = tuple[str, str | None]
+# Keep the existing extraction API while the parent-side reduction lives together.
+RuleOccurrence = _results.RuleOccurrence
+_update_rules_statistics = _results._update_rules_statistics
+process_extraction_result = _results.process_extraction_result
+sort_rules = _results.sort_rules
+print_extraction_summary = _results.print_extraction_summary
 
 
 def molecule_substructure_as_query(mol, atoms) -> QueryContainer:
@@ -943,419 +941,57 @@ def _extract_rules_batch_worker(
     )
 
 
-def _update_rules_statistics(
-    all_rules_statistics: dict,
-    eligible_rules_statistics: dict,
-    cgr_to_rule: dict,
-    index: int,
-    rule_records: list[ExtractedRuleRecord],
-) -> None:
-    """Update all-occurrence and eligible-occurrence rule support.
-
-    Deduplication is performed by ``cgr_key``, which is canonical with
-    respect to atom numbering (see
-    :func:`synplan.chem.utils.canonical_query_cgr_key`) — so chemically
-    identical rules from different workers collapse here at ingest time.
-    All occurrences are retained for unique-rule/filter accounting. Only
-    occurrences with validation disabled or passed contribute to popularity
-    and output indices. The first such eligible record becomes the canonical
-    representative, so a failed first occurrence cannot poison later support.
-    """
-    for rule_record in rule_records:
-        cgr_key = rule_record.cgr_key
-        all_rules_statistics[cgr_key].append(index)
-        if rule_record.reactor_validation in (None, "passed"):
-            eligible_rules_statistics[cgr_key].append(index)
-            cgr_to_rule.setdefault(cgr_key, rule_record)
-
-
-def process_extraction_result(
-    result: ExtractionBatchResult,
-    all_rules_statistics: dict,
-    eligible_rules_statistics: dict,
-    cgr_to_rule: dict,
-    error_file: TextIOWrapper | None = None,
-    error_counts: Counter | None = None,
-    multi_product_count: list[int] | None = None,
-    products_file: TextIOWrapper | None = None,
-    audit_entries_by_index: dict[int, ErrorEntry] | None = None,
-    reaction_rule_occurrences_by_index: dict[int, list[RuleOccurrence]] | None = None,
-    audit_counts: Counter | None = None,
-    stereo_file: TextIOWrapper | None = None,
-) -> int:
-    """Process a single ExtractionBatchResult, updating rules statistics.
-
-    :param result: ExtractionBatchResult returned by a worker.
-    :param all_rules_statistics: All reaction indices observed for each CGR key.
-    :param eligible_rules_statistics: Validation-eligible indices for each CGR key.
-    :param cgr_to_rule: CGR keys mapped to their first eligible rule record.
-    :param error_file: Optional file handle to write failed reactions.
-    :param error_counts: Optional counter to accumulate error categories.
-    :param multi_product_count: Single-element list used as mutable accumulator.
-    :param products_file: Optional file handle to write ``reaction_id\\tproduct_smiles``.
-    :param audit_entries_by_index: Optional mapping populated with informational
-        per-reaction audit entries (multi-product skips, no-rules-extracted,
-        parse errors). Used to build the final audit file in input-line order.
-    :param reaction_rule_occurrences_by_index: Optional compact per-reaction
-        occurrence metadata. Each tuple stores the rule CGR key and validation
-        outcome. Used after :func:`sort_rules` to attribute filtering to each
-        occurrence.
-    :param audit_counts: Optional counter to accumulate audit-entry categories.
-    :return: Number of reactions processed in this batch (for progress bar).
-    """
-    if stereo_file is not None:
-        for record in result.stereo_records:
-            stereo_file.write(json.dumps(record, sort_keys=True) + "\n")
-    for index, rule_records, product_smi in result.rule_records:
-        _update_rules_statistics(
-            all_rules_statistics,
-            eligible_rules_statistics,
-            cgr_to_rule,
-            index,
-            rule_records,
-        )
-        if reaction_rule_occurrences_by_index is not None:
-            reaction_rule_occurrences_by_index[index] = [
-                (rule_record.cgr_key, rule_record.reactor_validation)
-                for rule_record in rule_records
-            ]
-        if products_file is not None:
-            products_file.write(f"{index}\t{product_smi}\n")
-
-    for err in result.errors:
-        if audit_entries_by_index is not None and err.line_number is not None:
-            audit_entries_by_index[err.line_number] = err
-        if error_file is not None:
-            write_error_row(
-                error_file,
-                err.original,
-                err.source_info,
-                err.stage,
-                err.error_type,
-                err.message,
+def _extraction_batches(config, reader, num_cpus, batch_size, ignore_errors):
+    """Yield results in input order; only scheduling differs between modes."""
+    if num_cpus <= 1:
+        for row in enumerate(reader):
+            yield _extract_rules_batch_worker(
+                [row], config=config, ignore_errors=ignore_errors, fmt=reader.format
             )
-        if error_counts is not None:
-            error_counts[(err.stage, err.error_type)] += 1
+        return
 
-    for entry in result.audit_entries:
-        if audit_entries_by_index is not None and entry.line_number is not None:
-            audit_entries_by_index[entry.line_number] = entry
-        if audit_counts is not None:
-            audit_counts[(entry.stage, entry.error_type)] += 1
+    worker_timeout = batch_size * config.worker_timeout_per_reaction
 
-    if multi_product_count is not None:
-        multi_product_count[0] += result.n_multi_product
-
-    return len(result.rule_records) + len(result.errors) + len(result.audit_entries)
-
-
-def sort_rules(
-    all_rules_stats: dict,
-    eligible_rules_stats: dict,
-    cgr_to_rule: dict,
-    min_popularity: int,
-) -> tuple[list[tuple[ExtractedRuleRecord, list[int]]], dict[str, int]]:
-    """
-    Sort rules using eligible support while accounting for every canonical key.
-
-    :param all_rules_stats: Every occurrence index for each canonical rule CGR.
-        This collection determines the number of unique extracted rules.
-    :param eligible_rules_stats: Occurrence indices with validation disabled or
-        passed. Only these indices determine popularity and output support.
-    :param cgr_to_rule: Rule CGRs mapped to their first eligible serialized record.
-    :param min_popularity: The minimum number of times a rule must be applied to be
-        considered. Default is 3.
-
-    :return: A tuple of (sorted_rules, filter_stats) where *sorted_rules* is a list of
-        tuples with a serialized rule record and its application indices, sorted by
-        descending popularity, and *filter_stats* is a dict with counts of rules
-        rejected at each filtering stage.
-
-    """
-    passed = []
-    filter_stats = {
-        "total_unique_rules": 0,
-        "rejected_reactor_validation": 0,
-        "rejected_popularity": 0,
-        "passed": 0,
-    }
-
-    for cgr in all_rules_stats:
-        filter_stats["total_unique_rules"] += 1
-        eligible_indices = eligible_rules_stats.get(cgr, [])
-        if not eligible_indices:
-            filter_stats["rejected_reactor_validation"] += 1
-            continue
-        if len(eligible_indices) < min_popularity:
-            filter_stats["rejected_popularity"] += 1
-            continue
-        filter_stats["passed"] += 1
-        passed.append((cgr_to_rule[cgr], eligible_indices))
-
-    passed.sort(key=lambda x: -len(x[1]))
-    return passed, filter_stats
-
-
-def _filtered_rule_reason(
-    occurrence: RuleOccurrence,
-    eligible_rules_statistics: dict,
-    min_popularity: int,
-) -> str:
-    """Mirror :func:`sort_rules` for one source reaction's rule occurrence.
-
-    Returns ``"multicenter"``, a validation reason,
-    ``"below_min_popularity"``, or ``"retained"``.
-    """
-    cgr_key, validation = occurrence
-    if validation == "skipped_multicenter_component":
-        return "multicenter"
-    if validation is not None and validation != "passed":
-        return f"reactor_validation_{validation}"
-    if len(eligible_rules_statistics.get(cgr_key, [])) < min_popularity:
-        return "below_min_popularity"
-    return "retained"
-
-
-def _make_rule_filter_audit_entry(
-    index: int,
-    rule_occurrences: list[RuleOccurrence],
-    eligible_rules_statistics: dict,
-    min_popularity: int,
-) -> ErrorEntry:
-    """Build an audit entry for a reaction whose extracted rules all got filtered."""
-    reason_counts = Counter(
-        _filtered_rule_reason(
-            occurrence,
-            eligible_rules_statistics,
-            min_popularity,
-        )
-        for occurrence in rule_occurrences
-    )
-    reason_counts.pop("retained", None)
-
-    if not reason_counts:
-        error_type = "UnknownRuleFilter"
-        message = "reaction did not map to a retained rule for an unknown reason"
-    elif set(reason_counts) == {"below_min_popularity"}:
-        error_type = "BelowMinPopularity"
-        message = f"all extracted rules were below min_popularity={min_popularity}"
-    elif set(reason_counts) == {"multicenter"}:
-        error_type = "MultiCenter"
+    def timeout_result(error, batch):
         message = (
-            "full-reaction validation was skipped for all component rules "
-            "extracted from a multicenter reaction "
-            f"(rules={reason_counts['multicenter']})"
+            f"rule extraction batch exceeded {worker_timeout:g}s timeout "
+            f"({config.worker_timeout_per_reaction:g}s/reaction * batch_size={batch_size}): {error}"
         )
-    elif "reactor_validation_could_not_be_assessed" in reason_counts:
-        error_type = "ReactorValidationIncomplete"
-        message = f"reactor correspondence was not completely assessed ({dict(reason_counts)})"
-    elif all(reason.startswith("reactor_validation_") for reason in reason_counts):
-        error_type = "ReactorValidationFailed"
-        details = ", ".join(
-            f"{reason.removeprefix('reactor_validation_')}={count}"
-            for reason, count in sorted(reason_counts.items())
-        )
-        message = f"all extracted rules failed reactor validation ({details})"
-    else:
-        error_type = "AllRulesFiltered"
-        details = ", ".join(
-            f"{reason}={count}" for reason, count in sorted(reason_counts.items())
-        )
-        message = f"all extracted rules were filtered out ({details})"
-
-    return ErrorEntry(
-        original="",
-        stage="rule_filtering",
-        error_type=error_type,
-        message=tsv_safe(message),
-        line_number=index,
-    )
-
-
-def _add_rule_filter_audit_entries(
-    audit_entries_by_index: dict[int, ErrorEntry],
-    reaction_rule_occurrences_by_index: dict[int, list[RuleOccurrence]],
-    retained_reaction_indices: set[int],
-    eligible_rules_statistics: dict,
-    min_popularity: int,
-    audit_counts: Counter | None = None,
-) -> None:
-    """Post-sort sweep: tag reactions whose rules were all filtered out.
-
-    A reaction that produced rules but had every rule rejected by
-    :func:`sort_rules` (reactor validation, min popularity) is otherwise
-    silently dropped from the output. This sweep adds an audit entry
-    explaining the rejection so users can debug their config.
-    """
-    for index, rule_occurrences in reaction_rule_occurrences_by_index.items():
-        if index in retained_reaction_indices or index in audit_entries_by_index:
-            continue
-        entry = _make_rule_filter_audit_entry(
-            index,
-            rule_occurrences,
-            eligible_rules_statistics,
-            min_popularity,
-        )
-        audit_entries_by_index[index] = entry
-        if audit_counts is not None:
-            audit_counts[(entry.stage, entry.error_type)] += 1
-
-
-def _write_reaction_audit_file(
-    audit_file_path: Path,
-    reaction_data_path: str,
-    audit_entries_by_index: dict[int, ErrorEntry],
-) -> None:
-    """Write a per-reaction audit TSV, sorted by input line index.
-
-    The audit row carries the original SMILES/source from the *input* file
-    so it is reproducible against the user's data, plus the stage, error
-    type and message captured during extraction or post-sort filtering.
-    """
-    with open(audit_file_path, "w", encoding="utf-8") as audit_file:
-        audit_file.write(
-            "# reaction_index\toriginal_smiles\tsource_info\tstage\t"
-            "error_type\terror_message\n"
-        )
-        if not audit_entries_by_index:
-            return
-        raw_reader = RawReactionReader(reaction_data_path)
-        for index, raw_item in enumerate(raw_reader):
-            entry = audit_entries_by_index.get(index)
-            if entry is None:
-                continue
-            if entry.original:
-                original, source_info = entry.original, entry.source_info
-            else:
-                original, source_info = extract_origin_fields(
-                    raw_item, raw_reader.format
-                )
-            audit_file.write(
-                f"{index}\t{tsv_safe(original)}\t{tsv_safe(source_info)}\t"
-                f"{tsv_safe(entry.stage)}\t{tsv_safe(entry.error_type)}\t"
-                f"{tsv_safe(entry.message)}\n"
+        errors = [
+            _make_audit_entry(
+                index, raw, reader.format, "extract_rules", "TimeoutError", message
             )
-
-
-def _extract_rules_serial(
-    config: RuleExtractionConfig,
-    reaction_data_path: str,
-    all_rules_statistics: dict,
-    eligible_rules_statistics: dict,
-    cgr_to_rule: dict,
-    *,
-    ignore_errors: bool = False,
-    error_file: TextIOWrapper | None = None,
-    error_counts: Counter | None = None,
-    products_file: TextIOWrapper | None = None,
-    fmt: str = "smi",
-    audit_entries_by_index: dict[int, ErrorEntry] | None = None,
-    reaction_rule_occurrences_by_index: dict[int, list[RuleOccurrence]] | None = None,
-    audit_counts: Counter | None = None,
-    stereo_file: TextIOWrapper | None = None,
-) -> tuple[int, int]:
-    """Serial rules extraction path used when a single CPU is requested.
-
-    Returns ``(n_processed, n_multi_product)``.
-    """
-    n_processed = 0
-    n_multi_product = [0]
-    for row in tqdm(
-        enumerate(RawReactionReader(reaction_data_path)),
-        desc="Number of reactions processed: ",
-        bar_format="{desc}{n} [{elapsed}]",
-    ):
-        result = _extract_rules_batch_worker(
-            [row],
-            config=config,
-            ignore_errors=ignore_errors,
-            fmt=fmt,
-            collect_stereo=stereo_file is not None,
-        )
-        n_processed += process_extraction_result(
-            result,
-            all_rules_statistics,
-            eligible_rules_statistics,
-            cgr_to_rule,
-            error_file=error_file,
-            error_counts=error_counts,
-            multi_product_count=n_multi_product,
-            products_file=products_file,
-            audit_entries_by_index=audit_entries_by_index,
-            reaction_rule_occurrences_by_index=reaction_rule_occurrences_by_index,
-            audit_counts=audit_counts,
-            stereo_file=stereo_file,
-        )
-    return n_processed, n_multi_product[0]
-
-
-def print_extraction_summary(
-    n_processed: int,
-    sorted_rules: list[tuple[ExtractedRuleRecord, list[int]]],
-    filter_stats: dict[str, int],
-    error_counts: Counter,
-    error_file_path: Path | None,
-    audit_counts: Counter | None = None,
-    audit_file_path: Path | None = None,
-) -> None:
-    """Print a categorized summary of rule extraction results."""
-    n_rules = len(sorted_rules)
-    n_errors = sum(error_counts.values())
-    covered_reactions = set()
-    for _rule, indices in sorted_rules:
-        covered_reactions.update(indices)
-    n_covered = len(covered_reactions)
-    if n_processed:
-        summary_lines = [
-            f"Finished: processed {n_processed}, extracted {n_rules} rules "
-            f"from {n_covered} reactions ({n_covered * 100 / n_processed:.1f}%), "
-            f"failed {n_errors}"
+            for index, raw in batch
         ]
-    else:
-        summary_lines = [f"Finished: processed 0 reactions, failed {n_errors}"]
-    # Reaction-level filtering
-    n_multi_product = filter_stats.get("skipped_multi_product", 0)
-    if n_multi_product and n_processed:
-        summary_lines.append(
-            f"Reactions skipped (multi-product): {n_multi_product} "
-            f"({n_multi_product * 100 / n_processed:.1f}%)"
-        )
-    # Rule filtering breakdown
-    total_unique = filter_stats.get("total_unique_rules", 0)
-    if total_unique:
-        summary_lines.append(f"Rule filtering ({total_unique} unique rules extracted):")
-        for key, label in [
-            (
-                "rejected_reactor_validation",
-                "no validation-eligible occurrences",
-            ),
-            ("rejected_popularity", "below min popularity"),
-        ]:
-            count = filter_stats.get(key, 0)
-            if count:
-                summary_lines.append(
-                    f"  {label}: {count} ({count * 100 / total_unique:.1f}%)"
-                )
-        n_passed = filter_stats.get("passed", 0)
-        summary_lines.append(
-            f"  passed all filters: {n_passed} ({n_passed * 100 / total_unique:.1f}%)"
-        )
-    if error_counts:
-        summary_lines.append("Extraction errors:")
-        for (stage, etype), count in error_counts.most_common():
-            summary_lines.append(f"  {stage}/{etype}={count}")
-    if audit_counts:
-        n_audited = sum(audit_counts.values())
-        summary_lines.append(f"Non-retained reactions: {n_audited}")
-        for (stage, etype), count in audit_counts.most_common():
-            summary_lines.append(f"  {stage}/{etype}={count}")
-    if error_file_path is not None:
-        summary_lines.append(f"Errors written to: {error_file_path}")
-    if audit_file_path is not None:
-        summary_lines.append(f"Reaction audit written to: {audit_file_path}")
-    summary = "\n".join(summary_lines)
-    print(summary)
-    logger.info(summary)
+        return ExtractionBatchResult(rule_records=[], errors=errors, n_multi_product=0)
+
+    batches = (
+        list(enumerate(chunk, offset))
+        for offset, chunk in reader.iter_chunks(batch_size)
+    )
+    # No worker recycling: max_tasks_per_child can hang in CPython 3.13/3.14.
+    results = process_pool_map_stream(
+        batches,
+        _extract_rules_batch_worker,
+        max_workers=num_cpus,
+        max_pending=4 * num_cpus,
+        ordered=True,
+        initializer=_init_extraction_worker,
+        initargs=(config.to_dict(), ignore_errors, reader.format),
+        timeout=worker_timeout,
+        on_timeout=timeout_result,
+    )
+    with graceful_shutdown() as stop, closing(results):
+        for result in results:
+            if stop.is_set():
+                break
+            yield result
+
+
+def _report_path(explicit, default: str, ignore_errors: bool) -> Path | None:
+    if explicit is not None:
+        return Path(explicit)
+    return Path(default) if ignore_errors else None
 
 
 def extract_rules_from_reactions(
@@ -1395,244 +1031,43 @@ def extract_rules_from_reactions(
 
     """
 
-    reaction_rules_path_base, _ = splitext(reaction_rules_path)
-    all_rules_statistics = defaultdict(list)  # CGR -> every occurrence index
-    eligible_rules_statistics = defaultdict(list)  # CGR -> eligible indices
-    cgr_to_rule: dict = {}  # CGR -> first eligible ExtractedRuleRecord
+    base, _ = splitext(reaction_rules_path)
+    error_path = _report_path(error_file_path, f"{base}.errors.tsv", ignore_errors)
+    audit_path = _report_path(audit_file_path, f"{base}.audit.tsv", ignore_errors)
+    results = _results.ExtractionResults()
 
-    # Resolve error file path
-    _error_path: Path | None = None
-    if error_file_path is not None:
-        _error_path = Path(error_file_path)
-    elif ignore_errors:
-        _error_path = Path(f"{reaction_rules_path_base}.errors.tsv")
-
-    # Resolve audit file path
-    _audit_path: Path | None = None
-    if audit_file_path is not None:
-        _audit_path = Path(audit_file_path)
-    elif ignore_errors:
-        _audit_path = Path(f"{reaction_rules_path_base}.audit.tsv")
-
-    error_counts: Counter = Counter()
-    audit_counts: Counter = Counter()
-    audit_entries_by_index: dict[int, ErrorEntry] = {}
-    reaction_rule_occurrences_by_index: dict[int, list[RuleOccurrence]] = {}
-    error_file = None
-    if _error_path is not None:
-        error_file = open(_error_path, "w", encoding="utf-8")
-        write_error_tsv_header(error_file)
-
-    n_processed = 0
-    n_multi_product = 0
-
-    raw_reader = RawReactionReader(reaction_data_path)
-    fmt = raw_reader.format
-
-    # Temp file to store reaction_id → product_smiles during extraction,
-    # so we don't need to re-parse the entire input file for policy data.
-    products_tmp = tempfile.NamedTemporaryFile(
-        mode="w", suffix=".tsv", delete=False, encoding="utf-8"
-    )
-
-    stereo_file = open(
-        f"{reaction_rules_path_base}.stereo.jsonl", "w", encoding="utf-8"
-    )
-    try:
-        # Simple serial path for a single CPU.
-        if num_cpus <= 1:
-            n_processed, n_multi_product = _extract_rules_serial(
-                config,
-                reaction_data_path,
-                all_rules_statistics,
-                eligible_rules_statistics,
-                cgr_to_rule,
-                ignore_errors=ignore_errors,
-                error_file=error_file,
-                error_counts=error_counts,
-                products_file=products_tmp,
-                stereo_file=stereo_file,
-                fmt=fmt,
-                audit_entries_by_index=audit_entries_by_index,
-                reaction_rule_occurrences_by_index=reaction_rule_occurrences_by_index,
-                audit_counts=audit_counts,
+    # The spool spans both passes, including failures before policy generation.
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as products:
+        with ExitStack() as stack:
+            errors = None
+            if error_path is not None:
+                errors = stack.enter_context(error_path.open("w", encoding="utf-8"))
+                write_error_tsv_header(errors)
+            reader = RawReactionReader(reaction_data_path)
+            stereo = stack.enter_context(
+                open(f"{base}.stereo.jsonl", "w", encoding="utf-8")
             )
-        else:
-            multi_product_count = [0]  # mutable accumulator
-            worker_timeout = batch_size * config.worker_timeout_per_reaction
-
-            def _make_batches():
-                batch = []
-                for index, raw_item in enumerate(raw_reader):
-                    batch.append((index, raw_item))
-                    if len(batch) == batch_size:
-                        yield batch
-                        batch = []
-                if batch:
-                    yield batch
-
-            def _make_timeout_result(e, batch):
-                errors = []
-                for index, raw_item in batch:
-                    orig, source_info = extract_origin_fields(raw_item, fmt)
-                    errors.append(
-                        ErrorEntry(
-                            original=orig,
-                            source_info=source_info,
-                            stage="extract_rules",
-                            error_type="TimeoutError",
-                            message=tsv_safe(
-                                "rule extraction batch exceeded "
-                                f"{worker_timeout:g}s timeout "
-                                f"({config.worker_timeout_per_reaction:g}s/reaction "
-                                f"* batch_size={batch_size}): {e}"
-                            ),
-                            line_number=index,
-                        )
-                    )
-                return ExtractionBatchResult(
-                    rule_records=[],
-                    errors=errors,
-                    n_multi_product=0,
-                    audit_entries=[],
+            batches = _extraction_batches(
+                config, reader, num_cpus, batch_size, ignore_errors
+            )
+            stack.enter_context(closing(batches))
+            bar = stack.enter_context(
+                tqdm(
+                    desc="Number of reactions processed: ",
+                    bar_format="{desc}{n} [{elapsed}]",
                 )
-
-            bar = tqdm(
-                desc="Number of reactions processed: ",
-                bar_format="{desc}{n} [{elapsed}]",
             )
-
-            with graceful_shutdown() as stop:
-                for result in process_pool_map_stream(
-                    _make_batches(),
-                    _extract_rules_batch_worker,
-                    max_workers=num_cpus,
-                    max_pending=4 * num_cpus,
-                    ordered=True,
-                    initializer=_init_extraction_worker,
-                    initargs=(config.to_dict(), ignore_errors, fmt),
-                    timeout=worker_timeout,
-                    on_timeout=_make_timeout_result,
-                    # No worker recycling: max_tasks_per_child can hang in CPython
-                    # 3.13/3.14; the pool helper cleans up stale workers at run end.
-                ):
-                    if stop.is_set():
-                        break
-
-                    batch_count = process_extraction_result(
-                        result,
-                        all_rules_statistics,
-                        eligible_rules_statistics,
-                        cgr_to_rule,
-                        error_file=error_file,
-                        error_counts=error_counts,
-                        multi_product_count=multi_product_count,
-                        products_file=products_tmp,
-                        stereo_file=stereo_file,
-                        audit_entries_by_index=audit_entries_by_index,
-                        reaction_rule_occurrences_by_index=reaction_rule_occurrences_by_index,
-                        audit_counts=audit_counts,
-                    )
-                    n_processed += batch_count
-                    bar.update(batch_count)
-
-            bar.close()
-            n_multi_product = multi_product_count[0]
-    finally:
-        if error_file is not None:
-            error_file.close()
-        products_tmp.close()
-        stereo_file.close()
-
-    sorted_rules, filter_stats = sort_rules(
-        all_rules_statistics,
-        eligible_rules_statistics,
-        cgr_to_rule,
-        min_popularity=config.min_popularity,
-    )
-    filter_stats["skipped_multi_product"] = n_multi_product
-
-    # Reactions whose rules all got filtered: add a per-reaction audit entry
-    # explaining why none of their rules survived sort_rules.
-    retained_reaction_indices = {
-        index for _rule, indices in sorted_rules for index in indices
-    }
-    _add_rule_filter_audit_entries(
-        audit_entries_by_index,
-        reaction_rule_occurrences_by_index,
-        retained_reaction_indices,
-        eligible_rules_statistics,
-        config.min_popularity,
-        audit_counts=audit_counts,
-    )
-
-    if _audit_path is not None:
-        _write_reaction_audit_file(
-            _audit_path,
+            for batch in batches:
+                count = results.consume(
+                    batch, products_file=products, stereo_file=stereo, error_file=errors
+                )
+                bar.update(count)
+        products.seek(0)
+        results.write(
+            config,
             reaction_data_path,
-            audit_entries_by_index,
+            base,
+            products,
+            error_path=error_path,
+            audit_path=audit_path,
         )
-
-    # Always save rules as TSV (primary format: human-readable, safe, reproducible).
-    rules_tsv_path = f"{reaction_rules_path_base}.tsv"
-    with open(rules_tsv_path, "w", encoding="utf-8") as tsv_file:
-        tsv_file.write("rule_smarts\tpopularity\treaction_indices\n")
-        for rule, indices in sorted_rules:
-            tsv_file.write(
-                f"{rule.rule_smarts}\t{len(indices)}\t{','.join(map(str, indices))}\n"
-            )
-
-    manifest = {
-        "schema": "synplan-rules/2",
-        "stereo_schema": 1,
-        "preserve_stereo": not config.ignore_stereo,
-        "chython_version": version("chython-synplan"),
-        "input_sha256": file_digest(reaction_data_path),
-        "rules_sha256": file_digest(rules_tsv_path),
-        "source_stereo_file": f"{reaction_rules_path_base}.stereo.jsonl",
-        "rule_count": len(sorted_rules),
-        "policy_compatibility": "requires the exact ordered rule vocabulary used for training",
-    }
-    Path(f"{reaction_rules_path_base}.manifest.json").write_text(
-        json.dumps(manifest, indent=2) + "\n"
-    )
-
-    print_extraction_summary(
-        n_processed,
-        sorted_rules,
-        filter_stats,
-        error_counts,
-        _error_path,
-        audit_counts=audit_counts,
-        audit_file_path=_audit_path,
-    )
-
-    # Generate policy training mapping file from the temp products file.
-    # No re-parsing needed — product SMILES were captured during extraction.
-    policy_data_path = f"{reaction_rules_path_base}_policy_data.tsv"
-    reaction_rule_pairs = load_rule_index_mapping_tsv(rules_tsv_path)
-    n_mapped = 0
-    _n_small_products = 0
-    products_tmp_path = Path(products_tmp.name)
-    try:
-        with (
-            open(products_tmp_path, encoding="utf-8") as products_in,
-            open(policy_data_path, "w", encoding="utf-8") as out,
-        ):
-            out.write("product_smiles\trule_id\n")
-            for line in products_in:
-                reaction_id_str, product_smi = line.rstrip("\n").split("\t", 1)
-                rule_ids = reaction_rule_pairs.get(int(reaction_id_str))
-                if rule_ids is None:
-                    continue
-                for rule_id in rule_ids:
-                    out.write(f"{product_smi}\t{rule_id}\n")
-                    n_mapped += 1
-    finally:
-        products_tmp_path.unlink(missing_ok=True)
-
-    n_expected = sum(len(rule_ids) for rule_ids in reaction_rule_pairs.values())
-    print(
-        f"Policy training data: {n_mapped}/{n_expected} examples written to "
-        f"{policy_data_path}"
-    )

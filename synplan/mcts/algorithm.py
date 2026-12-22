@@ -147,7 +147,27 @@ class NMCSPlayoutMixin:
         return node_id, sequence
 
 
-class BreadthFirst(BaseSearchStrategy):
+class _FrontierSearch(BaseSearchStrategy):
+    """Expand a selected node, keeping only children before the first solution."""
+
+    @abstractmethod
+    def _enqueue(self, node_id: int, depth: int) -> None:
+        """Apply this strategy's queue policy to one unsolved child."""
+
+    def _open(self, node_id: int, depth: int) -> int | None:
+        # Depth limits admission to the frontier, not expansion of the parent.
+        self.tree._expand_once(node_id)
+        if depth >= self.tree.config.max_depth:
+            return None
+        for child_id in self.tree.children[node_id]:
+            if self.tree.nodes[child_id].is_solved():
+                self._mark_solved(child_id)
+                return child_id
+            self._enqueue(child_id, depth + 1)
+        return None
+
+
+class BreadthFirst(_FrontierSearch):
     """Breadth-first search (BFS) over the tree frontier.
 
     Maintains a FIFO queue of nodes to expand in increasing depth order. On each
@@ -162,6 +182,9 @@ class BreadthFirst(BaseSearchStrategy):
         super().__init__(tree)
         self.frontier: list[tuple[int, int]] = []  # (node_id, depth)
         self.is_seeded: bool = False
+
+    def _enqueue(self, node_id: int, depth: int) -> None:
+        self.frontier.append((node_id, depth))
 
     def step(self) -> tuple[bool, list[int]]:
         """Expand one node in breadth-first order and enqueue its children.
@@ -182,21 +205,22 @@ class BreadthFirst(BaseSearchStrategy):
             self._mark_solved(node_id)
             return True, [node_id]
 
-        if node_id not in self.tree.expanded_nodes:
-            self.tree._expand_node(node_id)
-            self.tree.expanded_nodes.add(node_id)
-
-        if self.tree.children[node_id] and depth < self.tree.config.max_depth:
-            for child_id in self.tree.children[node_id]:
-                if self.tree.nodes[child_id].is_solved():
-                    self._mark_solved(child_id)
-                    return True, [child_id]
-                self.frontier.append((child_id, depth + 1))
-
-        return False, [node_id]
+        solved = self._open(node_id, depth)
+        return (True, [solved]) if solved is not None else (False, [node_id])
 
 
-class BestFirst(ScoredFrontierMixin, BaseSearchStrategy):
+class _ScoredFrontierSearch(ScoredFrontierMixin, _FrontierSearch):
+    def __init__(self, tree):
+        super().__init__(tree)
+        self.frontier: list[list[int | float]] = []  # (node_id, score, depth, expanded)
+
+    def _enqueue(self, node_id: int, depth: int) -> None:
+        self.insert_sorted_frontier(
+            node_id, self.tree._get_node_value(node_id), depth, False
+        )
+
+
+class BestFirst(_ScoredFrontierSearch):
     """Best-first search ordered by node evaluation.
 
     Keeps a globally sorted frontier (highest score first) according to the
@@ -204,13 +228,6 @@ class BestFirst(ScoredFrontierMixin, BaseSearchStrategy):
     frontier node and re-inserts its children with their scores, prioritizing
     the most promising parts of the tree.
     """
-
-    def __init__(self, tree):
-        """Initialize best-first search with a scored frontier."""
-        super().__init__(tree)
-        self.frontier: list[
-            list[int | float]
-        ] = []  # (node_id, score, depth, is_expanded)
 
     def step(self) -> tuple[bool, list[int]]:
         """Expand the highest-scored node and re-enqueue evaluated children.
@@ -225,29 +242,14 @@ class BestFirst(ScoredFrontierMixin, BaseSearchStrategy):
             node_id = self.frontier.pop(0)[0]
 
         if self.tree.nodes[node_id].is_solved():
-            if node_id not in self.tree.winning_nodes:
-                self.tree.winning_nodes.append(node_id)
-            self.tree.found_a_route = True
+            self._mark_solved(node_id)
             return True, [node_id]
 
-        if node_id not in self.tree.expanded_nodes:
-            self.tree._expand_node(node_id)
-            self.tree.expanded_nodes.add(node_id)
-
-        if self.tree.children[node_id] and depth < self.tree.config.max_depth:
-            for child_id in self.tree.children[node_id]:
-                if self.tree.nodes[child_id].is_solved():
-                    self._mark_solved(child_id)
-                    return True, [child_id]
-
-                # Always evaluate using unified node value
-                self.insert_sorted_frontier(
-                    child_id, self.tree._get_node_value(child_id), depth + 1, False
-                )
-        return False, [node_id]
+        solved = self._open(node_id, depth)
+        return (True, [solved]) if solved is not None else (False, [node_id])
 
 
-class Beam(ScoredFrontierMixin, BaseSearchStrategy):
+class Beam(_ScoredFrontierSearch):
     """Beam search over a scored frontier with a fixed width.
 
     Similar to best-first but expands the top-`beam_width` nodes at each step,
@@ -256,46 +258,23 @@ class Beam(ScoredFrontierMixin, BaseSearchStrategy):
     beam explores more alternatives.
     """
 
-    def __init__(self, tree):
-        """Initialize beam search with an empty scored frontier."""
-        super().__init__(tree)
-        self.frontier: list[list[int | float]] = []  # (node_id, score, depth, expanded)
-
     def step(self) -> tuple[bool, list[int]]:
         """Open up to `beam_width` best nodes, expand them, and enqueue children.
 
         The frontier is cleared and rebuilt from the newly generated children
         at each step, reflecting the sliding nature of beam search.
         """
-        batch: list[tuple[int, float, int]] = []
         if not self.frontier:
-            batch = [(1, 0.0, 1)]
+            batch = [(1, 1)]
         else:
-            beam_w = getattr(self.tree.config, "beam_width", 10)
-            beam_w = max(1, int(beam_w))
-            beam_w = min(beam_w, len(self.frontier))
-            for i in range(beam_w):
-                batch.append(
-                    (self.frontier[i][0], self.frontier[i][1], self.frontier[i][2])
-                )
+            width = max(1, int(getattr(self.tree.config, "beam_width", 10)))
+            batch = [(entry[0], entry[2]) for entry in self.frontier[:width]]
         self.frontier = []
 
-        for entry in batch:
-            node_id, _score, depth = entry
-            if node_id not in self.tree.expanded_nodes:
-                self.tree._expand_node(node_id)
-                self.tree.expanded_nodes.add(node_id)
-
-            if self.tree.children[node_id] and depth < self.tree.config.max_depth:
-                for child_id in self.tree.children[node_id]:
-                    if self.tree.nodes[child_id].is_solved():
-                        self._mark_solved(child_id)
-                        return True, [child_id]
-
-                    # Always evaluate using unified node value
-                    self.insert_sorted_frontier(
-                        child_id, self.tree._get_node_value(child_id), depth + 1, False
-                    )
+        for node_id, depth in batch:
+            solved = self._open(node_id, depth)
+            if solved is not None:
+                return True, [solved]
 
         return False, [1]
 

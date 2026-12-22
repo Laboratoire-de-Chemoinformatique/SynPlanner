@@ -3,9 +3,11 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from chython import smiles
 
 from synplan.chem.building_blocks import load_building_blocks as catalogue_loader
 from synplan.chem.utils import standardize_smiles_batch
+from synplan.utils.files import MoleculeWriter
 from synplan.utils.loading import (
     download_preset,
     load_building_blocks,
@@ -104,6 +106,19 @@ def test_load_building_blocks_table_standardization(tmp_path, extension, workers
     expected = frozenset(standardize_smiles_batch(["OCC", "CCN"]))
     bbs = load_building_blocks(path, standardize=True, silent=True, num_workers=workers)
     assert bbs == expected
+
+
+@pytest.mark.parametrize("extension", [".smi", ".smiles", ".sdf"])
+@pytest.mark.parametrize("standardize", [True, False])
+def test_legacy_stock_formats_keep_partial_blocks(tmp_path, extension, standardize):
+    path = tmp_path / f"blocks{extension}"
+    with MoleculeWriter(path) as output:
+        for text in ("CCO", "CCO", "CCN"):
+            output.write(smiles(text))
+    stock = load_building_blocks(
+        path, standardize=standardize, num_workers=1, silent=False, chunksize=2
+    )
+    assert stock == frozenset({"CCO", "CCN"})
 
 
 def test_standardized_stock_rejects_unsupported_stereo(tmp_path):

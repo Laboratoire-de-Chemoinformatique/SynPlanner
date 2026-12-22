@@ -9,15 +9,14 @@ from .core import (
     BuildingBlockCatalogue,
     match_building_blocks,
 )
-from .database import SQLiteBuildingBlockCatalogue
+from .database import SQLiteBuildingBlockCatalogue, load_building_block_catalogue
 from .io import (
-    load_building_block_catalogue,
     load_building_blocks,
-    mcule_to_cxsmiles,
     standardize_building_block_catalogue,
     standardize_building_blocks,
     vendor_names,
 )
+from .preparation import mcule_to_cxsmiles
 
 __all__ = [
     "BuildingBlock",

@@ -10,10 +10,19 @@ from html import unescape
 import pytest
 from chython import inchi_key, smiles
 
-from synplan.chem.building_blocks import load_building_blocks
+from synplan.chem.building_blocks import (
+    BuildingBlock,
+    load_building_blocks,
+    match_building_blocks,
+)
 from synplan.chem.building_blocks.database import build_catalogue
 from synplan.chem.building_blocks.io import standardize_building_block_catalogue
-from synplan.chem.building_blocks.stereo import compatible_records, selected_record
+from synplan.chem.building_blocks.stereo import (
+    catalogue_from_selected_stock,
+    catalogue_from_smiles_stock,
+    compatible_records,
+    selected_record,
+)
 from synplan.chem.precursor import Precursor
 from synplan.chem.reaction.reactor import Reaction
 from synplan.chem.reaction.routes.route import Route, Step
@@ -25,6 +34,80 @@ from synplan.utils.visualisation import routes_report_html
 @pytest.fixture(autouse=True)
 def cache(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+
+def test_source_and_legacy_prices_share_one_roundtrip(tmp_path):
+    key = inchi_key(smiles("CCO"))
+    sources = [
+        {"vendor": "A", "ppg": "4.50", "id": "one", "url": "temporary"},
+        {"vendor": "B", "ppg": "0", "id": "two"},
+        {"vendor": "C", "ppg": "0"},
+    ]
+    raw = {
+        "smiles": "CCO",
+        "has_stereo": False,
+        "sources": sources,
+        "vendors": {"A": 4.5, "D": 2},
+    }
+    expected = {
+        "smiles": "CCO",
+        "has_stereo": False,
+        "sources": [
+            {"vendor": "A", "ppg": "4.50", "id": "one"},
+            {"vendor": "B", "id": "two"},
+            {"vendor": "D", "ppg": "2.0"},
+        ],
+    }
+    original = json.dumps({key: raw})
+    block = BuildingBlock.from_record(key, raw, context="test")
+    assert block.to_record() == expected
+    assert block.price == 2
+    assert json.dumps({key: raw}) == original
+
+    prepared = tmp_path / "legacy.json"
+    prepared.write_text(original)
+    vendor = tmp_path / "vendor.tsv"
+    with vendor.open("w", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(("SMILES", "sources", "A_PPG", "D_ppg"))
+        writer.writerow(("CCO", json.dumps(sources), "4.5", "2"))
+    for path in (prepared, vendor):
+        stock = load_building_blocks(path)
+        assert stock[key[:14]] == (block,)
+        assert list(stock.records()) == [(key, expected)]
+        exported = tmp_path / f"{path.stem}.json.gz"
+        standardize_building_block_catalogue(stock.path, exported)
+        assert json.loads(gzip.decompress(exported.read_bytes())) == {key: expected}
+    assert (tmp_path / "legacy.json.gz").read_bytes() == (
+        tmp_path / "vendor.json.gz"
+    ).read_bytes()
+
+
+def test_audit_catalogues_preserve_order_repeats_and_selected_provenance():
+    left, right, missing = map(smiles, ("F[C@H](Cl)Br", "F[C@@H](Cl)Br", "CCO"))
+    leaves = [left, missing, right, left]
+    keys = [inchi_key(leaf) for leaf in (left, right, left)]
+    legacy = catalogue_from_smiles_stock(leaves, {str(left), str(right)})
+    assert len(legacy) == 1
+    assert [r.inchikey for r in match_building_blocks(legacy, keys[0])] == keys
+    for leaf in (left, right):
+        leaf.meta["selected_stock"] = {
+            "smiles": str(leaf),
+            "inchikey": inchi_key(leaf),
+            "sources": [{"vendor": "A", "id": "original"}],
+            "stereo_type": "absolute",
+        }
+    selected = catalogue_from_selected_stock(leaves)
+    left.meta["selected_stock"]["sources"][0]["id"] = "changed"
+    records = match_building_blocks(selected, keys[0])
+    assert [r.inchikey for r in records] == keys
+    assert all(
+        r.stereo_type == "absolute" and r.sources[0]["id"] == "original"
+        for r in records
+    )
+    assert match_building_blocks(selected, inchi_key(missing)) == ()
+    with pytest.raises(TypeError):
+        selected[keys[0][:14]] = ()
 
 
 def test_legacy_sqlite_still_loads_and_exports(tmp_path):
@@ -154,11 +237,11 @@ def test_unpriced_sources_merge_and_compressed_sqlite_opens_without_chemistry(
     assert record.price is None
     path = tmp_path / "stock.sqlite.gz"
     path.write_bytes(gzip.compress(stock.path.read_bytes()))
-    from synplan.chem.building_blocks import io
+    from synplan.chem.building_blocks import preparation
 
     monkeypatch.setattr(
-        io,
-        "_prepare_catalogue_batches",
+        preparation,
+        "prepare_catalogue_batches",
         lambda *a, **kw: pytest.fail("Repeated chemistry"),
     )
     loaded = load_building_blocks(path)

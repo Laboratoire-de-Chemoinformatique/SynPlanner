@@ -6,7 +6,7 @@ import pytest
 from chython import inchi_key, smiles
 
 from synplan.chem.building_blocks import mcule_to_cxsmiles
-from synplan.chem.building_blocks.io import _prepare_catalogue_batch
+from synplan.chem.building_blocks.preparation import _prepare_catalogue_batch
 
 
 @pytest.mark.parametrize(
@@ -35,7 +35,8 @@ def test_real_mcule_declarations_survive_preparation(identifier, source, kind, g
         price_columns=[],
     )
     assert not errors
-    key, record = records[0]
+    (block,) = records
+    key, record = block.inchikey, block.to_record()
     restored = smiles(record["smiles"], strict_stereo=True)
     assert inchi_key(restored) == key == inchi_key(smiles(source))
     assert {a.extended_stereo for _, a in restored.atoms() if a.stereo is not None} == {

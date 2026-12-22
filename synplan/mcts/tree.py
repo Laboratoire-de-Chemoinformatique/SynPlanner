@@ -10,7 +10,7 @@ from itertools import pairwise
 from math import log
 from time import time
 
-from chython import inchi_key, smiles
+from chython import smiles
 from chython.containers import MoleculeContainer
 from tqdm.auto import tqdm
 
@@ -20,7 +20,7 @@ from synplan.chem.building_blocks import (
 )
 from synplan.chem.precursor import Precursor
 from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
-from synplan.chem.reaction.routes.route import Route
+from synplan.chem.reaction.routes.route import Route, tree_step_metadata, tree_steps
 from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
 from synplan.chem.stereo import (
     StereoObligations,
@@ -502,6 +502,12 @@ class Tree:
 
         return target_node
 
+    def _expand_once(self, node_id: int) -> None:
+        """Record an expansion only after it returns, including normal dead ends."""
+        if node_id not in self.expanded_nodes:
+            self._expand_node(node_id)
+            self.expanded_nodes.add(node_id)
+
     def _expand_node(self, node_id: int) -> None:
         """Expands the node by generating new precursors using the policy function.
 
@@ -973,9 +979,7 @@ class Tree:
 
     def audit_terminal_stereo(self, node_id):
         """Whole-route verification precedes any winning-node flag or reward."""
-        from frozendict import frozendict
-
-        from synplan.chem.building_blocks import BuildingBlock
+        from synplan.chem.building_blocks.stereo import catalogue_from_smiles_stock
         from synplan.chem.mapping import MappingBudgetExceeded, mapping_budget
         from synplan.chem.reaction.routes.stereo import audit_stereo_inheritance
         from synplan.chem.stereo_evidence import route_stereo_summary
@@ -1005,16 +1009,7 @@ class Tree:
         if not node.stereo_obligations and carries_stereo:
             catalogue = self.building_blocks
             if not isinstance(catalogue, Mapping):
-                buckets = {}
-                for leaf in route.leaves():
-                    if str(leaf) in catalogue:
-                        key = inchi_key(leaf)
-                        buckets.setdefault(key[:14], []).append(
-                            BuildingBlock(str(leaf), key, False)
-                        )
-                catalogue = frozendict(
-                    {key: tuple(records) for key, records in buckets.items()}
-                )
+                catalogue = catalogue_from_smiles_stock(route.leaves(), catalogue)
             try:
                 with mapping_budget(self.config.max_mapping_work):
                     audit = audit_stereo_inheritance(
@@ -1228,29 +1223,7 @@ class Tree:
         :return: The tuple of extracted reactions representing the synthesis route.
         """
 
-        reconstructed = getattr(self.nodes[node_id], "reconstructed_route", None)
-        if reconstructed is not None:
-            return tuple(step.reaction for step in reconstructed.steps)
-        reaction_sequence = [
-            Reaction(
-                [x.molecule for x in after.new_precursors],
-                [before.curr_precursor.molecule],
-                meta={
-                    **after.rma_metadata(),
-                    "stereo_events": list(after.stereo_events),
-                    "stereo_obligations": list(after.stereo_obligations.local)
-                    if after.stereo_obligations is not before.stereo_obligations
-                    else [],
-                    "stereo_evidence": list(after.stereo_evidence),
-                    "selectivity_evidence_status": "not_evaluated",
-                },
-            )
-            for after_node_id, (before, after) in zip(
-                self.route_node_ids(node_id)[1:], self.route_steps(node_id)
-            )
-        ]
-
-        return tuple(reversed(reaction_sequence))
+        return tuple(step.reaction for step in tree_steps(self, node_id))
 
     def newickify(self, visits_threshold: int = 0, root_node_id: int = 1):
         """
@@ -1403,35 +1376,7 @@ class Tree:
         :raises ValueError: if ``node_id`` is not a node of this tree.
         """
 
-        steps = self.route_details(node_id).get("steps", [])
-        reconstructed = getattr(self.nodes[node_id], "reconstructed_route", None)
-        if reconstructed is not None:
-            by_node = {step["node_id"]: step for step in steps}
-            steps = [
-                by_node[step.origin.tree_node_id]
-                for step in reversed(reconstructed.steps)
-            ]
-        return {
-            len(steps) - 1 - index: {
-                "step_id": len(steps) - 1 - index,
-                "tree_node_id": step.get("node_id"),
-                "rule_id": step.get("rule_id"),
-                "rule_source": step.get("rule_source"),
-                "rule_key": step.get("rule_key"),
-                **(
-                    {
-                        "meta": {
-                            "forward_prediction": self.nodes[
-                                step["node_id"]
-                            ].forward_prediction
-                        }
-                    }
-                    if self.nodes[step["node_id"]].forward_prediction is not None
-                    else {}
-                ),
-            }
-            for index, step in enumerate(steps)
-        }
+        return tree_step_metadata(self, node_id)
 
     def route_details(self, node_id: int) -> dict:
         """Get full details about a route ending at the given node.
