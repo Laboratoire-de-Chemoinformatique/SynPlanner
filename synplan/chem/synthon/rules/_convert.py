@@ -11,13 +11,14 @@ import re
 import sys
 import xml.etree.ElementTree as ElementTree
 from collections import defaultdict
+from itertools import product
 from pathlib import Path
 
 from chython import smarts, synthon_smiles
 from chython.exceptions import InvalidAromaticRing
 from chython.periodictable import AnyElement
 
-from synplan.chem.synthon.rules._dialect import DialectError, to_chython
+from synplan.chem.synthon.rules._dialect import to_chython
 from synplan.chem.synthon.rules.validate import shifted_labels
 from synplan.chem.synthon.transformer import SynthonTransformer, query_labels
 from synplan.chem.utils import safe_canonicalization
@@ -245,6 +246,7 @@ NITRO_REDUCTION = (
     "=,-[O;+0,-1:3]>>[NH2,+0:1]"
 )
 
+CLASS_FIELDS = ("at_least_one", "also", "not")
 CLASS_KEYS = ("ShouldContainAtLeastOne", "ShouldAlsoContain", "shouldNotContain")
 
 _BRANCH_STUB = re.compile(r"\([-=#:~]?(?:\[\*\]|\*)\)")
@@ -264,14 +266,13 @@ class ConversionError(RuntimeError):
 def _top_level_brackets(text: str) -> list[tuple[int, int]]:
     spans, depth, start = [], 0, None
     for i, c in enumerate(text):
-        if c == "[":
-            if not depth:
-                start = i
-            depth += 1
-        elif c == "]":
-            depth -= 1
-            if not depth:
-                spans.append((start, i))
+        if c not in "[]":
+            continue
+        depth += 1 if c == "[" else -1
+        if c == "[" and depth == 1:
+            start = i
+        if c == "]" and depth == 0:
+            spans.append((start, i))
     return spans
 
 
@@ -297,20 +298,19 @@ def _parse_label_options(labels: str) -> list[dict]:
     against a SMILES, and upstream's own enumerator KeyErrors on their output.
     """
     seen = set()
-    for group in labels.split(";"):
-        for alternative in group.split(","):
-            match = _LABEL_ALT.match(alternative.strip())
-            if match is None:
-                raise ConversionError(f"unparsable Labels alternative {alternative!r}")
-            seen.add(
-                (
-                    match["el"].upper(),
-                    match["el"].islower(),
-                    int(match["code"]),
-                    bool(match["v"]),
-                    2 if match["bond"] else 1,
-                )
+    for alternative in re.split("[;,]", labels):
+        match = _LABEL_ALT.match(alternative.strip())
+        if match is None:
+            raise ConversionError(f"unparsable Labels alternative {alternative!r}")
+        seen.add(
+            (
+                match["el"].upper(),
+                match["el"].islower(),
+                int(match["code"]),
+                bool(match["v"]),
+                2 if match["bond"] else 1,
             )
+        )
     return [
         {"element": e, "aromatic": a, "code": c, "via_v": v, "bond": b}
         for e, a, c, v, b in sorted(seen)
@@ -345,35 +345,37 @@ def _component_targets(component: str) -> list[dict]:
     # an OR of mixed primitives translates to a mapped AnyElement, so "AnyElement" alone does not
     # identify a stub — an unmapped one does.
     mapped = {int(n) for n in re.findall(r":([1-9][0-9]*)\]", component)}
-    targets = []
-    for n, atom in query.atoms():
-        if not isinstance(atom, AnyElement) or n in mapped:
-            continue
-        neighbours = list(query.neighbor_numbers(n))
-        if len(neighbours) != 1:
-            raise ConversionError(
-                f"stub with {len(neighbours)} neighbours in {component!r}"
-            )
-        (attached,) = neighbours
-        bond = int(query.bond(n, attached).order[0])
-        via_v = query.atom(attached).atomic_symbol == "V"
-        if via_v:
-            rest = [m for m in query.neighbor_numbers(attached) if m != n]
-            if len(rest) != 1:
-                raise ConversionError(
-                    f"[V] with {len(rest)} real neighbours in {component!r}"
-                )
-            attached = rest[0]
-        targets.append(
-            {
-                "map": attached,
-                "element": query.atom(attached).atomic_symbol,
-                "via_v": via_v,
-                "bond": bond,
-                "aromatic": _aromaticity(query)[attached],
-            }
+    aromaticity = _aromaticity(query)
+    return [
+        stub_target(query, number, component, aromaticity)
+        for number, atom in query.atoms()
+        if isinstance(atom, AnyElement) and number not in mapped
+    ]
+
+
+def stub_target(query, number, component, aromaticity):
+    neighbours = list(query.neighbor_numbers(number))
+    if len(neighbours) != 1:
+        raise ConversionError(
+            f"stub with {len(neighbours)} neighbours in {component!r}"
         )
-    return targets
+    (attached,) = neighbours
+    bond = int(query.bond(number, attached).order[0])
+    via_v = query.atom(attached).atomic_symbol == "V"
+    if via_v:
+        rest = [m for m in query.neighbor_numbers(attached) if m != number]
+        if len(rest) != 1:
+            raise ConversionError(
+                f"[V] with {len(rest)} real neighbours in {component!r}"
+            )
+        attached = rest[0]
+    return {
+        "map": attached,
+        "element": query.atom(attached).atomic_symbol,
+        "via_v": via_v,
+        "bond": bond,
+        "aromatic": aromaticity[attached],
+    }
 
 
 def _build_rule(
@@ -387,48 +389,53 @@ def _build_rule(
 
     options = _parse_label_options(labels)
     reactant_aromatic = _aromaticity(smarts(left))
-    targets = []
-    for index, component in enumerate(components):
-        for target in _component_targets(component):
-            if target["aromatic"] is None:
-                target["aromatic"] = reactant_aromatic.get(target["map"])
-            targets.append((index, target))
+    targets = [
+        (index, target)
+        for index, component in enumerate(components)
+        for target in _component_targets(component)
+    ]
+    codes = label_codes(targets, options, reactant_aromatic, where)
+    return [
+        f"{left}>>{label_components(components, targets, assignment)}"
+        for assignment in assignments(targets, codes)
+    ]
 
-    # a stub matched by several distinct codes is several PRODUCTIVE labellings, not an ambiguity:
+
+def label_codes(targets, options, reactant_aromatic, where):
+    # A stub matched by several distinct codes gives several productive labellings:
     # aniline emits both [NH2_nuc] and [NH2_nuc2].
     codes = []
     for _, target in targets:
+        if target["aromatic"] is None:
+            target["aromatic"] = reactant_aromatic.get(target["map"])
         fits = _codes_for(options, target)
         if not fits:
             raise ConversionError(
                 f"{where}: no Labels alternative fits the stub on atom {target['map']}"
             )
         codes.append(fits)
-    branching = [i for i, c in enumerate(codes) if len(c) > 1]
-    if len(branching) > 1:
-        raise ConversionError(
-            f"{where}: {len(branching)} stubs are each multiply labelled"
-        )
+    branching = sum(len(c) > 1 for c in codes)
+    if branching > 1:
+        raise ConversionError(f"{where}: {branching} stubs are each multiply labelled")
+    return codes
 
-    variants = []
-    for choice in codes[branching[0]] if branching else [None]:
-        assignment = {}
-        for i, (_, target) in enumerate(targets):
-            assignment[target["map"]] = choice if i in branching else codes[i][0]
-        right = []
-        for index, component in enumerate(components):
-            # strip BEFORE stamping: the radical tokens end in a star of their own
-            text = _strip_stubs(to_chython(component))
-            for j, target in targets:
-                if j == index:
-                    text = _insert_token(
-                        text,
-                        target["map"],
-                        PAPER_CODE_TO_LABEL[assignment[target["map"]]],
-                    )
-            right.append(text)
-        variants.append(f"{left}>>{'.'.join(right)}")
-    return variants
+
+def assignments(targets, codes):
+    # At most one stub branches, so this product cannot grow combinatorially.
+    maps = [target["map"] for _, target in targets]
+    for labels in product(*codes):
+        yield dict(zip(maps, labels))
+
+
+def label_components(components, targets, assignment):
+    right = [_strip_stubs(to_chython(component)) for component in components]
+    # Strip BEFORE stamping: the radical tokens end in a star of their own.
+    for index, target in targets:
+        atom_map = target["map"]
+        right[index] = _insert_token(
+            right[index], atom_map, PAPER_CODE_TO_LABEL[assignment[atom_map]]
+        )
+    return ".".join(right)
 
 
 def _aromaticity(query) -> dict[int, bool | None]:
@@ -460,11 +467,10 @@ def convert_classes(path: Path) -> list[dict]:
             out.append(
                 {
                     "name": f"{big}_{sub}",
-                    "at_least_one": [
-                        to_chython(p) for p in record.get(CLASS_KEYS[0], ())
-                    ],
-                    "also": [to_chython(p) for p in record.get(CLASS_KEYS[1], ())],
-                    "not": [to_chython(p) for p in record.get(CLASS_KEYS[2], ())],
+                    **{
+                        field: [to_chython(pattern) for pattern in record.get(key, ())]
+                        for field, key in zip(CLASS_FIELDS, CLASS_KEYS)
+                    },
                 }
             )
     return out
@@ -477,15 +483,19 @@ def _strategy_and_func(name: str) -> tuple[str, int]:
         func = 2
     else:
         func = 1
-    # the reference's own precedence chain
-    if name in POLYMER_REAGENTS:
-        strategy = "polymer"
-    elif name in PG_BIFUNCTIONAL or name in TWO_PG_TRIFUNCTIONAL:
-        strategy = "protecting_group"
-    elif name in FIRST_AS_PREP:
-        strategy = "first_as_prep"
-    else:
-        strategy = "normal"
+    # The reference's precedence chain.
+    strategy = next(
+        (
+            strategy
+            for strategy, names in (
+                ("polymer", POLYMER_REAGENTS),
+                ("protecting_group", PG_BIFUNCTIONAL + TWO_PG_TRIFUNCTIONAL),
+                ("first_as_prep", FIRST_AS_PREP),
+            )
+            if name in names
+        ),
+        "normal",
+    )
     return strategy, func
 
 
@@ -532,47 +542,43 @@ def convert_marks(path: Path) -> list[dict]:
     return out
 
 
-def _rule_records(path: Path, macro: bool) -> list[dict]:
+def reaction_entries(path: Path):
     root = ElementTree.parse(path).getroot()
-    out = []
     for group in root.find("AvailableReactions"):
         for rule in group:
-            if rule.get("SMARTS") == "None":  # the R14.1 / MR14.1 range sentinel
-                continue
-            reactant, product = rule.get("SMARTS").split(">>")
-            label_sets = _split_label_sets(rule.get("Labels"))
-            suffixes = (
-                ("",) if len(label_sets) == 1 else tuple("abcdefg"[: len(label_sets)])
+            if rule.get("SMARTS") != "None":  # R14.1 / MR14.1 range sentinel
+                yield group, rule
+
+
+def _rule_records(path: Path, macro: bool) -> list[dict]:
+    out = []
+    for group, rule in reaction_entries(path):
+        reactant, product = rule.get("SMARTS").split(">>")
+        label_sets = _split_label_sets(rule.get("Labels"))
+        suffixes = (
+            ("",) if len(label_sets) == 1 else tuple("abcdefg"[: len(label_sets)])
+        )
+        for suffix, labels in zip(suffixes, label_sets):
+            variants = _build_rule(reactant, product, labels, f"{rule.tag}{suffix}")
+            if len(variants) != 1:
+                raise ConversionError(f"{rule.tag}: {len(variants)} labelling variants")
+            out.append(
+                {
+                    "id": f"{rule.tag}{suffix}",
+                    "name": rule.get("name") or group.get("name"),
+                    "macro": macro,
+                    "ring": False,
+                    "provenance": "human",
+                    "smarts": variants[0],
+                    "single_product": macro,
+                    **ENAMINE_NAMING[f"{rule.tag}{suffix}"],
+                }
             )
-            for suffix, labels in zip(suffixes, label_sets):
-                variants = _build_rule(reactant, product, labels, f"{rule.tag}{suffix}")
-                if len(variants) != 1:
-                    raise ConversionError(
-                        f"{rule.tag}: {len(variants)} labelling variants"
-                    )
-                out.append(
-                    {
-                        "id": f"{rule.tag}{suffix}",
-                        "name": rule.get("name") or group.get("name"),
-                        "macro": macro,
-                        "ring": False,
-                        "provenance": "human",
-                        "smarts": variants[0],
-                        "single_product": macro,
-                        **ENAMINE_NAMING[f"{rule.tag}{suffix}"],
-                    }
-                )
     return out
 
 
 def _macro_reactants(path: Path) -> dict[str, str]:
-    root = ElementTree.parse(path).getroot()
-    out = {}
-    for group in root.find("AvailableReactions"):
-        for rule in group:
-            if rule.get("SMARTS") != "None":  # MR14.1 is the range sentinel
-                out[rule.tag] = rule.get("SMARTS")
-    return out
+    return {rule.tag: rule.get("SMARTS") for _, rule in reaction_entries(path)}
 
 
 def _macro_twins(rules: list[dict], path: Path) -> list[dict]:
@@ -586,7 +592,7 @@ def _macro_twins(rules: list[dict], path: Path) -> list[dict]:
     upstream = _macro_reactants(path)
     out = []
     for rule in rules:
-        base = rule["id"][:-1] if rule["id"][-1].isalpha() else rule["id"]
+        base = _base_id(rule["id"])
         raw = upstream.get(f"M{base}")
         if raw is None:
             raise ConversionError(f"no macrocyclic twin for {rule['id']}")
@@ -595,20 +601,13 @@ def _macro_twins(rules: list[dict], path: Path) -> list[dict]:
         naming["supersedes"] = [f"M{i}" for i in naming["supersedes"]]
         left = to_chython(raw.split(">>")[0])
         right = rule["smarts"].split(">>", 1)[1]
-        reactant_maps = set(smarts(left))
-        product_maps = {n for n, _ in smarts(right).atoms()}
-        if not product_maps <= reactant_maps:
-            raise ConversionError(
-                f"M{rule['id']}: product maps {product_maps - reactant_maps} "
-                "are absent from the macrocyclic reactant"
-            )
+        check_macro_maps(rule["id"], left, right)
         out.append(
             {
+                **rule,
                 "id": f"M{rule['id']}",
                 "name": f"{rule['name']} (macrocyclic)",
                 "macro": True,
-                "ring": False,
-                "provenance": "human",
                 "smarts": f"{left}>>{right}",
                 "single_product": True,
                 **naming,
@@ -617,19 +616,24 @@ def _macro_twins(rules: list[dict], path: Path) -> list[dict]:
     return out
 
 
+def check_macro_maps(rule_id, left, right):
+    reactant_maps = set(smarts(left))
+    product_maps = {n for n, _ in smarts(right).atoms()}
+    if not product_maps <= reactant_maps:
+        raise ConversionError(
+            f"M{rule_id}: product maps {product_maps - reactant_maps} "
+            "are absent from the macrocyclic reactant"
+        )
+
+
 def _partner_pairs() -> list[list]:
-    combos = {k: list(v) for k, v in MARKS_COMBINATIONS.items()}
-    for additions in (F7_ADDITIONS, F18_ADDITIONS):
-        for key, partners in additions.items():
-            combos.setdefault(key, []).extend(partners)
-    for key, partners in list(combos.items()):
-        for partner in partners:
-            if key not in combos.setdefault(partner, []):
-                combos[partner].append(key)
-    pairs = set()
-    for key, partners in combos.items():
-        for partner in partners:
-            pairs.add(tuple(sorted((_migrate_key(key), _migrate_key(partner)))))
+    # Sorting each pair establishes symmetry without building a reverse relation first.
+    pairs = {
+        tuple(sorted((_migrate_key(key), _migrate_key(partner))))
+        for combos in (MARKS_COMBINATIONS, F7_ADDITIONS, F18_ADDITIONS)
+        for key, partners in combos.items()
+        for partner in partners
+    }
     return sorted([list(a) + list(b) for a, b in pairs])
 
 
@@ -645,34 +649,26 @@ def _upstream_produced(path: Path) -> set[str]:
     otherwise turn upstream's never-emitted `c:11` into a live `c:elec` entry and ban a
     perfectly ordinary aryl-electrophile / alkyl-nucleophile fragment.
     """
-    root = ElementTree.parse(path).getroot()
     keys = set()
-    for group in root.find("AvailableReactions"):
-        for rule in group:
-            if rule.get("SMARTS") == "None":
-                continue
-            for label_set in _split_label_sets(rule.get("Labels")):
-                for option in _parse_label_options(label_set):
-                    symbol = (
-                        option["element"].lower()
-                        if option["aromatic"]
-                        else option["element"]
-                    )
-                    keys.add(f"{symbol}:{option['code']}")
+    for _, rule in reaction_entries(path):
+        for label_set in _split_label_sets(rule.get("Labels")):
+            for option in _parse_label_options(label_set):
+                symbol = (
+                    option["element"].lower()
+                    if option["aromatic"]
+                    else option["element"]
+                )
+                keys.add(f"{symbol}:{option['code']}")
     return keys
 
 
 def _forbidden_marks(emitted: set[str]) -> list[list]:
     """The 12 live entries, keyed on tokens. Four are dead upstream and one collapses (F5)."""
-    out = []
-    for entry in FORBIDDEN_MARKS:
-        if (
-            len(entry) == 1
-        ):  # F5: {N:11, N:11} collapses and bans every mono-N:elec synthon
-            continue
-        if any(k not in emitted for k in entry):
-            continue
-        out.append(sorted([list(_migrate_key(k)) for k in entry]))
+    out = [
+        sorted(list(_migrate_key(key)) for key in entry)
+        for entry in FORBIDDEN_MARKS
+        if len(entry) != 1 and entry <= emitted
+    ]
     return sorted(out)
 
 
@@ -723,17 +719,21 @@ def _ring_labels_survive() -> list[str]:
         target = rule["example_target"]
         molecule = safe_canonicalization(synthon_smiles(target))
         cuts = list(SynthonTransformer.from_smarts(rule["smarts"])(molecule))
-        if not cuts:
+        if cuts:
+            problems.extend(label_shift_problems(rule["id"], cuts[0]))
+        else:
             problems.append(f"{rule['id']} does not fire on its own target {target}")
-            continue
-        for part in next(iter(cuts)).split():
-            shifted = shifted_labels(part)
-            if shifted and sorted(b for b, _ in shifted.values()) != sorted(
-                a for _, a in shifted.values()
-            ):
-                problems.append(
-                    f"{rule['id']} labels move on canonicalisation: {shifted}"
-                )
+    return problems
+
+
+def label_shift_problems(rule_id, cut):
+    problems = []
+    for part in cut.split():
+        shifted = shifted_labels(part)
+        if shifted and sorted(b for b, _ in shifted.values()) != sorted(
+            a for _, a in shifted.values()
+        ):
+            problems.append(f"{rule_id} labels move on canonicalisation: {shifted}")
     return problems
 
 
@@ -760,51 +760,67 @@ def _no_duplicate_disconnections() -> list[str]:
         for rule in RING_RULES
     ]
     for target in (rule["example_target"] for rule in RING_RULES):
-        molecule = safe_canonicalization(synthon_smiles(target))
-        owners = defaultdict(set)
-        for rule_id, rule in compiled:
-            try:
-                cuts = list(rule(molecule))
-            except InvalidAromaticRing:
-                continue  # `Fragmenter._cut` skips such a rule for such a target too
-            for cut in cuts:
-                synthons = tuple(
-                    sorted(str(safe_canonicalization(p)) for p in cut.split())
-                )
-                owners[synthons].add(rule_id)
-        for synthons, ids in owners.items():
-            if len({_base_id(i) for i in ids}) > 1:
-                problems.append(
-                    f"{sorted(ids)} give the same synthons on {target}: {list(synthons)}"
-                )
+        owners = disconnection_owners(target, compiled)
+        problems.extend(
+            f"{sorted(ids)} give the same synthons on {target}: {list(synthons)}"
+            for synthons, ids in owners.items()
+            if len({_base_id(i) for i in ids}) > 1
+        )
     return problems
 
 
-def check(built: dict, config_dir: Path) -> list[str]:
-    """Assert every property the plan pins. Returns the failures, empty when the build is good."""
+def disconnection_owners(target, compiled):
+    molecule = safe_canonicalization(synthon_smiles(target))
+    owners = defaultdict(set)
+    for rule_id, rule in compiled:
+        try:
+            cuts = list(rule(molecule))
+        except InvalidAromaticRing:
+            continue  # Fragmenter._cut skips such a rule for such a target too.
+        for cut in cuts:
+            synthons = tuple(sorted(str(safe_canonicalization(p)) for p in cut.split()))
+            owners[synthons].add(rule_id)
+    return owners
+
+
+def check_classes(classes):
+    patterns = [
+        (record["name"], key, pattern)
+        for record in classes
+        for key in CLASS_FIELDS
+        for pattern in record[key]
+    ]
+    problems = check_counts(
+        (classes, 147, "classes, expected 147"),
+        (patterns, 2401, "classifier patterns, expected 2401"),
+    )
+    problems.extend(check_patterns(patterns))
+    return problems
+
+
+def check_patterns(patterns):
     problems = []
-    classes, marks, rules = built["bb_classes"], built["bb_marks"], built["rules"]
+    for name, key, pattern in patterns:
+        try:
+            smarts(pattern)
+        except Exception as exc:
+            problems.append(f"{name}/{key}: {pattern!r} {exc}")
+    return problems
 
-    if len(classes) != 147:
-        problems.append(f"{len(classes)} classes, expected 147")
-    patterns = sum(len(c[k]) for c in classes for k in ("at_least_one", "also", "not"))
-    if patterns != 2401:
-        problems.append(f"{patterns} classifier patterns, expected 2401")
-    for record in classes:
-        for key in ("at_least_one", "also", "not"):
-            for pattern in record[key]:
-                try:
-                    smarts(pattern)
-                except Exception as exc:
-                    problems.append(f"{record['name']}/{key}: {pattern!r} {exc}")
 
-    if len(marks) != 147:
-        problems.append(f"{len(marks)} rule programs, expected 147")
+def check_marks(classes, marks):
+    problems = check_counts((marks, 147, "rule programs, expected 147"))
     if {c["name"] for c in classes} != {m["name"] for m in marks}:
         problems.append("bb_classes and bb_marks names are not in 1:1 correspondence")
     steps = sum(len(m["steps"]) for m in marks)
     if steps != 389:
         problems.append(f"{steps} rule steps, expected 389")
+    problems.extend(check_mark_programs(marks))
+    return problems
+
+
+def check_mark_programs(marks):
+    problems = []
     strategies = {"polymer": 0, "protecting_group": 0, "first_as_prep": 0, "normal": 0}
     for record in marks:
         strategies[record["strategy"]] += 1
@@ -827,55 +843,106 @@ def check(built: dict, config_dir: Path) -> list[str]:
             f"protecting-group programs with no `No` boundary: {sectionless}"
         )
 
-    disconnections = [
-        r for r in rules["disconnections"] if not r["macro"] and not r["ring"]
+    return problems
+
+
+def rule_partitions(rules):
+    return (
+        [r for r in rules if not r["macro"] and not r["ring"]],
+        [r for r in rules if r["macro"]],
+        [r for r in rules if r["ring"]],
+    )
+
+
+def check_counts(*expectations):
+    return [
+        f"{len(records)} {description}"
+        for records, expected, description in expectations
+        if len(records) != expected
     ]
-    macro = [r for r in rules["disconnections"] if r["macro"]]
-    ring = [r for r in rules["disconnections"] if r["ring"]]
-    if len(disconnections) != 39:
-        problems.append(
-            f"{len(disconnections)} disconnection rules, expected 39 (R12.3 splits)"
+
+
+def check_disconnections(rules):
+    problems = []
+    all_rules = rules["disconnections"]
+    disconnections, macro, ring = rule_partitions(all_rules)
+    problems.extend(
+        check_counts(
+            (disconnections, 39, "disconnection rules, expected 39 (R12.3 splits)"),
+            (macro, 39, "macro twins, expected 39"),
+            (ring, 76, "heterocyclisation rules, expected 76"),
         )
-    if len(macro) != 39:
-        problems.append(f"{len(macro)} macro twins, expected 39")
-    if len(ring) != 76:
-        problems.append(f"{len(ring)} heterocyclisation rules, expected 76")
+    )
     if any(r["macro"] for r in ring):
         problems.append("a heterocyclisation rule is marked macrocyclic")
-    if len({r["id"] for r in rules["disconnections"]}) != len(rules["disconnections"]):
+    if len({r["id"] for r in all_rules}) != len(all_rules):
         problems.append("duplicate rule id - `_positions()` would select both")
     problems.extend(_ring_labels_survive())
     problems.extend(_no_duplicate_disconnections())
 
-    for record in rules["disconnections"] + [s for m in marks for s in m["steps"]]:
-        for text in [record["smarts"]] if "smarts" in record else record["variants"]:
-            left, _right = text.split(">>")
-            try:
-                if query_labels(smarts(left)):
-                    problems.append(f"reactant-side token in {text!r}")
-                transformer = SynthonTransformer.from_smarts(text)
-            except Exception as exc:
-                problems.append(f"{text!r} {type(exc).__name__}: {exc}")
-                continue
-            for token in transformer._synthon_labels.values():
-                if token not in PAPER_CODE_TO_LABEL.values():
-                    problems.append(f"{text!r} emits unknown token {token!r}")
-            if '"slots"' in json.dumps(record):
-                problems.append(f"{text!r} carries a slots key")
+    return problems, macro
 
-    if len(rules["pairs"]) != 29:
-        problems.append(
-            f"{len(rules['pairs'])} partner pairs, expected 29 (24 upstream + 2 for F7 + 3 for F18)"
-        )
-    if len(rules["ring_pairs"]) != 2:
-        problems.append(
-            f"{len(rules['ring_pairs'])} ring-only pairs, expected 2 (the two cycloadditions)"
-        )
-    if len(rules["forbidden_marks"]) != 12:
-        problems.append(
-            f"{len(rules['forbidden_marks'])} forbidden-mark entries, expected 12"
-        )
 
+def check_rule_variants(records):
+    problems = []
+    variants = (
+        (record, text)
+        for record in records
+        for text in ([record["smarts"]] if "smarts" in record else record["variants"])
+    )
+    for record, text in variants:
+        problems.extend(check_variant(record, text))
+    return problems
+
+
+def check_variant(record, text):
+    left, _right = text.split(">>")
+    problems = []
+    try:
+        if query_labels(smarts(left)):
+            problems.append(f"reactant-side token in {text!r}")
+        transformer = SynthonTransformer.from_smarts(text)
+    except Exception as exc:
+        problems.append(f"{text!r} {type(exc).__name__}: {exc}")
+        return problems
+    problems.extend(
+        f"{text!r} emits unknown token {token!r}"
+        for token in transformer._synthon_labels.values()
+        if token not in PAPER_CODE_TO_LABEL.values()
+    )
+    if '"slots"' in json.dumps(record):
+        problems.append(f"{text!r} carries a slots key")
+    return problems
+
+
+def check_pairs(rules):
+    return check_counts(
+        (
+            rules["pairs"],
+            29,
+            "partner pairs, expected 29 (24 upstream + 2 for F7 + 3 for F18)",
+        ),
+        (
+            rules["ring_pairs"],
+            2,
+            "ring-only pairs, expected 2 (the two cycloadditions)",
+        ),
+        (rules["forbidden_marks"], 12, "forbidden-mark entries, expected 12"),
+    )
+
+
+def check(built: dict, config_dir: Path) -> list[str]:
+    """Assert every property the plan pins. Returns the failures, empty when the build is good."""
+    classes, marks, rules = built["bb_classes"], built["bb_marks"], built["rules"]
+    problems = check_classes(classes) + check_marks(classes, marks)
+    disconnections, macro = check_disconnections(rules)
+    problems.extend(disconnections)
+    problems.extend(
+        check_rule_variants(
+            rules["disconnections"] + [s for m in marks for s in m["steps"]]
+        )
+    )
+    problems.extend(check_pairs(rules))
     problems.extend(_macro_derivation_diff(config_dir, macro))
     return problems
 
@@ -883,48 +950,61 @@ def check(built: dict, config_dir: Path) -> list[str]:
 def _macro_derivation_diff(config_dir: Path, generated: list[dict]) -> list[str]:
     """Build each MR rule from the macro file alone and diff it against the R twin's labelling."""
     notes = []
-    root = ElementTree.parse(config_dir / "SetupForMacrocycles.xml").getroot()
     upstream = {
-        r.tag: r
-        for g in root.find("AvailableReactions")
-        for r in g
-        if r.get("SMARTS") != "None"
+        rule.tag: rule
+        for _, rule in reaction_entries(config_dir / "SetupForMacrocycles.xml")
     }
     for record in generated:
-        base = record["id"][:-1] if record["id"][-1].isalpha() else record["id"]
+        base = _base_id(record["id"])
         rule = upstream.get(base)
         if rule is None:
             notes.append(f"note: {base} absent from SetupForMacrocycles.xml")
             continue
-        reactant, product = rule.get("SMARTS").split(">>")
-        if product.startswith("(") and product.endswith(")"):
-            # the macro products are grouped to mean "one fragment"; chython parses the group
-            # identically to the ungrouped form, so `single_product` carries that intent instead
-            product = product[1:-1]
-        try:
-            theirs = _build_rule(
-                reactant, product, _split_label_sets(rule.get("Labels"))[-1], base
-            )
-        except (ConversionError, DialectError, Exception) as exc:
-            notes.append(
-                f"note: {base} does not build from the macro file ({type(exc).__name__}: {exc})"
-            )
-            continue
-        ours = query_labels_of(record["smarts"].split(">>", 1)[1])
-        if len(theirs) == 1 and query_labels_of(theirs[0].split(">>", 1)[1]) != ours:
-            notes.append(
-                f"note: {base} upstream assigns {query_labels_of(theirs[0].split('>>', 1)[1])} "
-                f"where the R twin assigns {ours} - taking the R twin"
-            )
+        note = compare_macro_labels(record, rule, base)
+        if note:
+            notes.append(note)
     return notes
 
 
+def compare_macro_labels(record, rule, base):
+    reactant, product = rule.get("SMARTS").split(">>")
+    if product.startswith("(") and product.endswith(")"):
+        # the macro products are grouped to mean "one fragment"; chython parses the group
+        # identically to the ungrouped form, so `single_product` carries that intent instead
+        product = product[1:-1]
+    try:
+        theirs = _build_rule(
+            reactant, product, _split_label_sets(rule.get("Labels"))[-1], base
+        )
+    except Exception as exc:
+        return f"note: {base} does not build from the macro file ({type(exc).__name__}: {exc})"
+    if len(theirs) != 1:
+        return None
+    ours = query_labels_of(record["smarts"].split(">>", 1)[1])
+    upstream = query_labels_of(theirs[0].split(">>", 1)[1])
+    if upstream != ours:
+        return (
+            f"note: {base} upstream assigns {upstream} "
+            f"where the R twin assigns {ours} - taking the R twin"
+        )
+    return None
+
+
 def query_labels_of(template: str) -> dict[int, str]:
-    return {
-        n: a._label
-        for n, a in smarts(template).atoms()
-        if getattr(a, "_label", None) is not None
-    }
+    return query_labels(smarts(template))
+
+
+def report_check(built, config_dir):
+    findings = check(built, config_dir)
+    problems = []
+    for finding in findings:
+        if finding.startswith("note:"):
+            print(finding)
+        else:
+            problems.append(finding)
+    for problem in problems:
+        print(f"FAIL {problem}", file=sys.stderr)
+    return not problems
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -938,15 +1018,8 @@ def main(argv: list[str] | None = None) -> int:
 
     config_dir, out = Path(args.config_dir), Path(args.out)
     built = build(config_dir)
-    if args.check:
-        problems = [p for p in check(built, config_dir) if not p.startswith("note:")]
-        notes = [p for p in check(built, config_dir) if p.startswith("note:")]
-        for note in notes:
-            print(note)
-        if problems:
-            for problem in problems:
-                print(f"FAIL {problem}", file=sys.stderr)
-            return 1
+    if args.check and not report_check(built, config_dir):
+        return 1
     out.mkdir(parents=True, exist_ok=True)
     for name, payload in (
         ("bb_classes", built["bb_classes"]),

@@ -2,6 +2,7 @@ import json
 import logging
 from collections import defaultdict, deque
 from functools import lru_cache
+from itertools import chain
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from synplan.chem.building_blocks import BuildingBlockCatalogue
@@ -50,25 +51,24 @@ def _purchasable(smiles: str, molecule, stock, fallback: bool):
     return is_purchasable(molecule, stock, key=smiles)
 
 
+def parse_reaction_node(node):
+    reaction = read_smiles(node["smiles"])
+    restore_reaction_metadata(reaction, node.get("meta"))
+    return reaction
+
+
 def _collect_reactions(tree):
-    """
-    Traverse a reaction tree in post-order and collect all ReactionContainers.
-    Returns a dict mapping each reaction's new step ID (0, 1, …) to its container.
-    """
-    rxn_list = []
+    """Read reaction nodes in postorder, assigning consecutive step IDs."""
 
     def recurse(node):
         if not isinstance(node, dict):
             return
         for child in node.get("children", []) or []:
-            recurse(child)
+            yield from recurse(child)
         if node.get("type") == "reaction":
-            reaction = read_smiles(node["smiles"])
-            restore_reaction_metadata(reaction, node.get("meta"))
-            rxn_list.append(reaction)
+            yield parse_reaction_node(node)
 
-    recurse(tree)
-    return {i: rxn for i, rxn in enumerate(rxn_list)}
+    return dict(enumerate(recurse(tree)))
 
 
 #: Per-step rule metadata keys ``_make_json_v1`` writes onto a reaction node.
@@ -108,10 +108,8 @@ def _canonicalise(reaction) -> int:
         normalised = []
         for mol in getattr(reaction, attribute):
             standard = normalise(mol)
-            if standard is None:
-                kept += 1
-                standard = mol
-            normalised.append(standard)
+            kept += standard is None
+            normalised.append(mol if standard is None else standard)
         setattr(reaction, attribute, tuple(normalised))
     return kept
 
@@ -132,52 +130,48 @@ class RouteRead(NamedTuple):
     uncanonical: int
 
 
-def read_route_tree(route_json) -> RouteRead:
-    """Read one v1 route tree into molecules, steps and stock verdicts.
+class RouteTreeReader:
+    """Read linked route molecules while retaining stock and canonicalisation state."""
 
-    A step's product is the very object the consuming reaction holds as a
-    reactant, so a route read from a file is the same object graph the search
-    hands out and the two behave alike. Unlike :func:`make_dict` this keeps the
-    molecule nodes, so the exported ``in_stock`` verdicts survive.
+    def __init__(self):
+        self.steps = []
+        self.unresolved = []
+        self.uncanonical = 0
 
-    Every molecule is canonicalised on the way in: the file may come from an
-    older SynPlanner or another tool, and one spelling per molecule is what makes
-    the rest of this -- and of :class:`~synplan.chem.reaction.routes.route.Route`
-    -- a lookup rather than a guess. Canonicalisation keeps atom mapping.
-    """
-    steps = []
-    unresolved = []
-    uncanonical = 0
-
-    def link(reaction, child_nodes):
+    def link(self, reaction, child_nodes):
         """Match each reactant occurrence to its own molecule node."""
-        reactants = list(reaction.reactants)
         nodes = defaultdict(deque)
         for node in child_nodes:
             if isinstance(node, dict):
                 nodes[_file_key(node["smiles"])].append(node)
-        for slot, reactant in enumerate(reactants):
-            matches = nodes[_file_key(str(reactant))]
-            if not matches:
-                unresolved.append(reactant)
-                continue
-            node = matches.popleft()
-            made = molecule(node)
-            if made is not None:
-                reactants[slot] = made
-            elif not node.get("in_stock") and not node.get("assumed_trivial"):
-                unresolved.append(reactant)
-            if node.get("selected_stock"):
-                reactants[slot].meta["selected_stock"] = dict(node["selected_stock"])
-            if node.get("assumed_trivial"):
-                reactants[slot].meta["assumed_trivial"] = node["assumed_trivial"]
+        reactants = [
+            self.link_reactant(reactant, nodes[_file_key(str(reactant))])
+            for reactant in reaction.reactants
+        ]
         if any(nodes.values()):
             raise ValueError(
                 "inconsistent stereo or molecule identity in route children"
             )
         reaction._reactants = tuple(reactants)
 
-    def product_of(reaction, node):
+    def link_reactant(self, reactant, matches):
+        """Read one corresponding child, retaining its exact stock verdict."""
+        if not matches:
+            self.unresolved.append(reactant)
+            return reactant
+        node = matches.popleft()
+        made = self.molecule(node)
+        if made is not None:
+            reactant = made
+        elif not node.get("in_stock") and not node.get("assumed_trivial"):
+            self.unresolved.append(reactant)
+        if node.get("selected_stock"):
+            reactant.meta["selected_stock"] = dict(node["selected_stock"])
+        if node.get("assumed_trivial"):
+            reactant.meta["assumed_trivial"] = node["assumed_trivial"]
+        return reactant
+
+    def product_of(self, reaction, node):
         """Select the product named by the file, including achiral identity."""
         key = _file_key(node["smiles"])
         product = next((p for p in reaction.products if _file_key(str(p)) == key), None)
@@ -187,9 +181,8 @@ def read_route_tree(route_json) -> RouteRead:
             )
         return product
 
-    def molecule(node):
+    def molecule(self, node):
         """The molecule this node stands for, or None when the file made none."""
-        nonlocal uncanonical
         if not isinstance(node, dict):
             return None
         children = node.get("children") or ()
@@ -204,25 +197,39 @@ def read_route_tree(route_json) -> RouteRead:
         if source is None:  # a leaf: its molecule is the reactant the parent holds
             return None
 
-        reaction = read_smiles(source["smiles"])
-        restore_reaction_metadata(reaction, source.get("meta"))
-        uncanonical += _canonicalise(reaction)
-        link(reaction, source.get("children") or ())
+        reaction = parse_reaction_node(source)
+        self.uncanonical += _canonicalise(reaction)
+        self.link(reaction, source.get("children") or ())
 
-        product = product_of(reaction, node)
-        steps.append(
+        product = self.product_of(reaction, node)
+        self.steps.append(
             (reaction, product, {k: source[k] for k in _STEP_META_KEYS if k in source})
         )
         return product
 
-    molecule(route_json)
-    if uncanonical:
+
+def read_route_tree(route_json) -> RouteRead:
+    """Read one v1 route tree into molecules, steps and stock verdicts.
+
+    A step's product is the very object the consuming reaction holds as a
+    reactant, so a route read from a file is the same object graph the search
+    hands out and the two behave alike. Unlike :func:`make_dict` this keeps the
+    molecule nodes, so the exported ``in_stock`` verdicts survive.
+
+    Every molecule is canonicalised on the way in: the file may come from an
+    older SynPlanner or another tool, and one spelling per molecule is what makes
+    the rest of this -- and of :class:`~synplan.chem.reaction.routes.route.Route`
+    -- a lookup rather than a guess. Canonicalisation keeps atom mapping.
+    """
+    reader = RouteTreeReader()
+    reader.molecule(route_json)
+    if reader.uncanonical:
         logger.warning(
             "%d route molecule(s) could not be canonicalised and were read as the "
             "file wrote them",
-            uncanonical,
+            reader.uncanonical,
         )
-    return RouteRead(tuple(steps), tuple(unresolved), uncanonical)
+    return RouteRead(tuple(reader.steps), tuple(reader.unresolved), reader.uncanonical)
 
 
 def route_tree(target, source_of, purchasable, step_fields) -> "RouteNode | None":
@@ -242,22 +249,17 @@ def route_tree(target, source_of, purchasable, step_fields) -> "RouteNode | None
         source = source_of(molecule, consumer)
         if source is None:
             key = molecule_key(molecule)
-            return {
+            leaf = {
                 "type": "mol",
                 "smiles": key,
                 "in_stock": not molecule.meta.get("assumed_trivial", False)
                 and purchasable(molecule, key, True),
-                **(
-                    {"assumed_trivial": molecule.meta["assumed_trivial"]}
-                    if "assumed_trivial" in molecule.meta
-                    else {}
-                ),
-                **(
-                    {"selected_stock": dict(molecule.meta["selected_stock"])}
-                    if "selected_stock" in molecule.meta
-                    else {}
-                ),
             }
+            if "assumed_trivial" in molecule.meta:
+                leaf["assumed_trivial"] = molecule.meta["assumed_trivial"]
+            if "selected_stock" in molecule.meta:
+                leaf["selected_stock"] = dict(molecule.meta["selected_stock"])
+            return leaf
         step_id, reaction, product = source
         if product is None:
             return None
@@ -335,6 +337,172 @@ def read_routes_json(file_path="routes.json", to_dict=False, *, as_routes=False)
     return routes_json
 
 
+class RouteProducers:
+    """Index the products of a legacy route and resolve their consumers."""
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.target = steps[max(steps)].products[0]
+        self.target_atoms = set(self.target)
+        self.products = {}
+        for step_id, reaction in steps.items():
+            for product in reaction.products:
+                self.products.setdefault(molecule_key(product), []).append(step_id)
+
+    def source_of(self, molecule, consumer):
+        """Find the earlier step that supplies this reactant occurrence."""
+        prior = [
+            producer
+            for producer in self.products.get(molecule_key(molecule), ())
+            if consumer is None or producer < consumer
+        ]
+        if not prior:
+            return None
+        if consumer is not None and len(prior) > 1:
+            return self.resolve_duplicate(molecule, consumer, prior)
+        step_id = max(prior)
+        reaction = self.steps[step_id]
+        # Prefer molecule identity, then a product sharing mapped target atoms.
+        candidates = chain(
+            (p for p in reaction.products if p == molecule),
+            (p for p in reaction.products if self.target_atoms & set(p)),
+        )
+        product = next(candidates, None)
+        return step_id, reaction, product
+
+    def resolve_duplicate(self, molecule, consumer, prior):
+        """Resolve a repeated intermediate or report an ambiguous producer."""
+        matches = self.match_occurrence(molecule, consumer, prior)
+        if len(matches) == 1:
+            sid, product = matches[0]
+            return sid, self.steps[sid], product
+        logger.warning(
+            "Ambiguous producers %s for %s at step %s",
+            prior,
+            molecule,
+            consumer,
+        )
+        return None, None, None
+
+    def match_occurrence(self, molecule, consumer, prior):
+        """Resolve equal intermediates by object identity then atom-map occurrence."""
+        # A symmetric coupling can consume two copies of the same
+        # intermediate. A shared product object identifies its branch.
+        linked = []
+        mapped = defaultdict(list)
+        for sid in dict.fromkeys(prior):
+            for product in self.steps[sid].products:
+                if product is molecule:
+                    linked.append((sid, product))
+                elif product == molecule:
+                    mapped[frozenset(product)].append((sid, product))
+
+        matches = linked or mapped.get(frozenset(molecule), [])
+        return matches or self.match_remaining_occurrence(molecule, consumer, mapped)
+
+    def match_remaining_occurrence(self, molecule, consumer, mapped):
+        # Independently parsed steps can share atom maps. With local
+        # numbering we need one unmatched reactant and one product left.
+        siblings = [
+            frozenset(m) for m in self.steps[consumer].reactants if m == molecule
+        ]
+        if sum(ids not in mapped for ids in siblings) != 1:
+            return []
+        return [match for ids in mapped.keys() - set(siblings) for match in mapped[ids]]
+
+
+def reaction_fields(reaction, route_metadata, step_id):
+    """Serialize a reaction and merge per-step metadata over reaction metadata."""
+    extra = {}
+    metadata = dict(reaction.meta)
+    if metadata:
+        extra["meta"] = metadata
+    if route_metadata and step_id in route_metadata:
+        fields = dict(route_metadata[step_id])
+        metadata.update(fields.pop("meta", {}))
+        extra.update(fields)
+        if metadata:
+            extra["meta"] = metadata
+    return mapped_smiles(reaction), extra
+
+
+def attach_tree_metadata(tree_node, tree, route_id):
+    """Attach the search's route assessment, provenance and stereo verdict."""
+    assessed_route = getattr(tree, "assessed_routes", {}).get(route_id)
+    if assessed_route is not None and assessed_route.assessment is not None:
+        from copy import deepcopy
+        from dataclasses import asdict
+
+        from synplan.chem.reaction.routes.route import Route
+
+        tree_node["assessment"] = deepcopy(assessed_route.assessment)
+        tree_node["provenance"] = asdict(Route.from_tree(tree, route_id).provenance)
+    summary = getattr(getattr(tree, "nodes", {}).get(route_id), "stereo_summary", None)
+    if summary:
+        tree_node["stereo"] = summary
+        tree_node["stereo_status"] = summary["stereo_status"]
+        tree_node["connectivity_solved"] = tree.nodes[route_id].is_terminal()
+        tree_node["selectivity_evidence_status"] = summary[
+            "selectivity_evidence_status"
+        ]
+
+
+class RouteTreeExporter:
+    """Build v1 nodes with consistent stock and rule metadata from a search."""
+
+    def __init__(self, tree, route_metadata, building_blocks):
+        self.tree = tree
+        self.route_metadata = route_metadata
+        self.building_blocks = building_blocks
+        if tree is not None and building_blocks is None:
+            self.building_blocks = getattr(tree, "building_blocks", None)
+
+    def step_metadata(self, route_id):
+        metadata = (
+            self.route_metadata.get(route_id)
+            if self.route_metadata is not None
+            else None
+        )
+        if metadata is None and self.tree is not None:
+            return self.tree.step_metadata(route_id)
+        return metadata
+
+    def purchasable(self, molecule, key, leaf):
+        return _purchasable(key, molecule, self.building_blocks, leaf)
+
+    def build(self, route_id, steps):
+        metadata = self.step_metadata(route_id)
+        try:
+            producers = RouteProducers(steps)
+        except Exception as error:
+            logger.warning("Error processing route %s: %s", route_id, error)
+            return None
+
+        node = route_tree(
+            producers.target,
+            producers.source_of,
+            self.purchasable,
+            lambda step_id: reaction_fields(steps[step_id], metadata, step_id),
+        )
+        if node is not None and self.tree is not None:
+            attach_tree_metadata(node, self.tree, route_id)
+        if route_tree_has_null_node(node):
+            logger.warning(
+                "Dropping malformed route %s from export: route tree contains a "
+                "null node (multiple molecules in one node / malformed route node).",
+                route_id,
+            )
+            return None
+        return node
+
+    def valid_routes(self, routes_dict):
+        for route_id, steps in routes_dict.items():
+            if steps:
+                node = self.build(route_id, steps)
+                if node is not None:
+                    yield route_id, node
+
+
 def _make_json_v1(
     routes_dict,
     keep_ids=True,
@@ -342,159 +510,15 @@ def _make_json_v1(
     route_metadata: dict[int, dict[int, dict[str, Any]]] | None = None,
     building_blocks: frozenset[str] | set[str] | BuildingBlockCatalogue | None = None,
 ):
+    """Assemble legacy reaction maps into v1 route trees, skipping malformed routes.
+
+    Explicit per-route step metadata overrides metadata derived from the tree.
     """
-    Convert routes into a nested JSON tree of reaction and molecule nodes.
-
-    Args:
-        routes_dict (dict[int, dict[int, Reaction]]): Mapping route IDs to steps (step_id -> Reaction).
-        keep_ids (bool): If True, returns a dict mapping route IDs to trees; otherwise returns a list.
-        tree (Tree | None): Optional source tree used to attach rule metadata to
-            reaction nodes.
-        route_metadata (dict | None): Optional per-route metadata mapping
-            ``route_id -> step_id -> metadata``. This overrides metadata derived
-            from ``tree`` when provided.
-
-    Returns:
-        list or dict: JSON-like tree(s) of routes.
-    """
-    if tree is not None and building_blocks is None:
-        building_blocks = getattr(tree, "building_blocks", None)
-
-    # Prepare output
-    all_routes = {} if keep_ids else []
-
-    for route_id, steps in routes_dict.items():
-        if not steps:
-            continue
-        route_step_metadata = (
-            route_metadata.get(route_id) if route_metadata is not None else None
-        )
-        if route_step_metadata is None and tree is not None:
-            route_step_metadata = tree.step_metadata(route_id)
-        try:
-            # Determine target molecule atoms from the final step of this route
-            final_step = max(steps)
-            target = steps[final_step].products[0]
-            atom_nums = set(target)
-
-            # Precompute canonical SMILES and producer mapping for all products
-            prod_map = {}  # smiles -> list of step_ids
-            for sid, rxn in steps.items():
-                for prod in rxn.products:
-                    s = molecule_key(prod)
-                    prod_map.setdefault(s, []).append(sid)
-        except Exception as e:
-            logger.warning("Error processing route %s: %s", route_id, e)
-            continue
-
-        def source_of(
-            molecule, consumer, _steps=steps, _prod_map=prod_map, _atom_nums=atom_nums
-        ):
-            """Find the earlier step that supplies this reactant occurrence."""
-            prior = [
-                producer
-                for producer in _prod_map.get(molecule_key(molecule), ())
-                if consumer is None or producer < consumer
-            ]
-            if not prior:
-                return None
-            if consumer is not None and len(prior) > 1:
-                # A symmetric coupling can consume two copies of the same
-                # intermediate. A shared product object identifies its branch.
-                linked = []
-                mapped = defaultdict(list)
-                for sid in dict.fromkeys(prior):
-                    for product in _steps[sid].products:
-                        if product is molecule:
-                            linked.append((sid, product))
-                        elif product == molecule:
-                            mapped[frozenset(product)].append((sid, product))
-
-                # Independently parsed steps can share atom maps. With local
-                # numbering we need one unmatched reactant and one product left.
-                matches = linked or mapped.get(frozenset(molecule), [])
-                if not matches:
-                    siblings = [
-                        frozenset(m)
-                        for m in _steps[consumer].reactants
-                        if m == molecule
-                    ]
-                    if sum(ids not in mapped for ids in siblings) == 1:
-                        for ids in mapped.keys() - set(siblings):
-                            matches.extend(mapped[ids])
-                if len(matches) == 1:
-                    sid, product = matches[0]
-                    return sid, _steps[sid], product
-                logger.warning(
-                    "Ambiguous producers %s for %s at step %s",
-                    prior,
-                    molecule,
-                    consumer,
-                )
-                return None, None, None
-            step_id = max(prior)
-            reaction = _steps[step_id]
-            product = next((p for p in reaction.products if p == molecule), None)
-            if product is None:
-                product = next(
-                    (p for p in reaction.products if _atom_nums & set(p)), None
-                )
-            return step_id, reaction, product
-
-        def purchasable(molecule, key, leaf, _bb=building_blocks):
-            return _purchasable(key, molecule, _bb, leaf)
-
-        def step_fields(step_id, _steps=steps, _meta=route_step_metadata):
-            reaction = _steps[step_id]
-            extra = {}
-            metadata = dict(reaction.meta)
-            if metadata:
-                extra["meta"] = metadata
-            if _meta and step_id in _meta:
-                fields = dict(_meta[step_id])
-                metadata.update(fields.pop("meta", {}))
-                extra.update(fields)
-                if metadata:
-                    extra["meta"] = metadata
-            return mapped_smiles(reaction), extra
-
-        # Build route tree and store
-        tree_node = route_tree(target, source_of, purchasable, step_fields)
-        if tree_node is not None and tree is not None:
-            assessed_route = getattr(tree, "assessed_routes", {}).get(route_id)
-            if assessed_route is not None and assessed_route.assessment is not None:
-                from copy import deepcopy
-                from dataclasses import asdict
-
-                from synplan.chem.reaction.routes.route import Route
-
-                tree_node["assessment"] = deepcopy(assessed_route.assessment)
-                tree_node["provenance"] = asdict(
-                    Route.from_tree(tree, route_id).provenance
-                )
-            summary = getattr(
-                getattr(tree, "nodes", {}).get(route_id), "stereo_summary", None
-            )
-            if summary:
-                tree_node["stereo"] = summary
-                tree_node["stereo_status"] = summary["stereo_status"]
-                tree_node["connectivity_solved"] = tree.nodes[route_id].is_terminal()
-                tree_node["selectivity_evidence_status"] = summary[
-                    "selectivity_evidence_status"
-                ]
-        if route_tree_has_null_node(tree_node):
-            logger.warning(
-                "Dropping malformed route %s from export: route tree contains a "
-                "null node (multiple molecules in one node / malformed route node).",
-                route_id,
-            )
-            continue
-        if keep_ids:
-            all_routes[int(route_id)] = tree_node
-        else:
-            all_routes.append(tree_node)
-
-    return all_routes
+    exporter = RouteTreeExporter(tree, route_metadata, building_blocks)
+    valid = exporter.valid_routes(routes_dict)
+    if keep_ids:
+        return {int(route_id): node for route_id, node in valid}
+    return [node for _, node in valid]
 
 
 def build_route_trees(

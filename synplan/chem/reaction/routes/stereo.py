@@ -94,23 +94,30 @@ class StereoAudit:
         }
 
 
-def connectivity_key(mol: MoleculeContainer) -> str:
+def connectivity_copy(mol: MoleculeContainer) -> MoleculeContainer:
     copy = mol.copy()
     copy.clean_stereo()
-    return str(copy)
+    return copy
+
+
+def connectivity_key(mol: MoleculeContainer) -> str:
+    return str(connectivity_copy(mol))
 
 
 def molecule_mappings(
     source: MoleculeContainer, dest: MoleculeContainer, cap: int
 ) -> list[dict[int, int]]:
-    a, b = source.copy(), dest.copy()
-    a.clean_stereo()
-    b.clean_stereo()
+    a, b = connectivity_copy(source), connectivity_copy(dest)
     if str(a) != str(b):
         raise UnresolvedStereo(
             "mapping_or_representation_unresolved",
             "inconsistent adjacent molecule structures",
         )
+    return enumerate_correspondences(a, b, cap)
+
+
+def enumerate_correspondences(a, b, cap):
+    """Require a complete enumeration within both the budget and the count limit."""
     try:
         mappings = list(islice(bounded_mappings(a, b), cap + 1))
     except MappingBudgetExceeded as error:
@@ -166,20 +173,26 @@ def orientation_key(
     return frozenset(out)
 
 
+def mappings_by_orientation(source, dest, reqs, cap):
+    """Group compatible mappings by the configuration they impose on dest."""
+    groups = {}
+    for mapping in molecule_mappings(source, dest, cap):
+        translated = tuple(r.remap(mapping) for r in reqs)
+        # Missing signs can be assigned when reconstructing a route.
+        if all(stereo_sign(dest, r) in (None, r.sign) for r in translated):
+            key = orientation_key(dest, translated)
+            _, equivalent = groups.setdefault(key, (translated, []))
+            equivalent.append(mapping)
+    return groups
+
+
 def align_stereo(
     source: MoleculeContainer,
     dest: MoleculeContainer,
     reqs: tuple[StereoRequirement, ...],
     cap: int,
 ) -> tuple[tuple[StereoRequirement, ...], dict[int, int], list[dict[int, int]]]:
-    choices, equivalent = {}, []
-    for mapping in molecule_mappings(source, dest, cap):
-        translated = tuple(r.remap(mapping) for r in reqs)
-        if any(stereo_sign(dest, r) not in (None, r.sign) for r in translated):
-            continue
-        key = orientation_key(dest, translated)
-        choices.setdefault(key, (translated, mapping))
-        equivalent.append(mapping)
+    choices = mappings_by_orientation(source, dest, reqs, cap)
     if not choices:
         raise UnresolvedStereo(
             "configuration_contradicted",
@@ -190,43 +203,52 @@ def align_stereo(
             "mapping_or_representation_unresolved",
             f"{len(choices)} stereo-distinct atom correspondences",
         )
-    required, mapping = next(iter(choices.values()))
-    return required, mapping, equivalent
+    ((required, equivalent),) = choices.values()
+    return required, equivalent[0], equivalent
+
+
+def mapped_atoms(side):
+    atoms = {}
+    for mol in side:
+        for n, atom in mol.atoms():
+            if n in atoms:
+                raise UnresolvedStereo(
+                    "mapping_or_representation_unresolved",
+                    f"duplicate mapped atom {n} on reaction side",
+                )
+            atoms[n] = atom.atomic_number, atom.isotope
+    return atoms
 
 
 def validate_mapping(reaction: ReactionContainer) -> None:
-    sides = []
-    for side in (reaction.reactants, reaction.products):
-        atoms = {}
-        for mol in side:
-            for n, atom in mol.atoms():
-                if n in atoms:
-                    raise UnresolvedStereo(
-                        "mapping_or_representation_unresolved",
-                        f"duplicate mapped atom {n} on reaction side",
-                    )
-                atoms[n] = atom
-        sides.append(atoms)
-    for n in sides[0].keys() & sides[1].keys():
-        if (sides[0][n].atomic_number, sides[0][n].isotope) != (
-            sides[1][n].atomic_number,
-            sides[1][n].isotope,
-        ):
+    reactants = mapped_atoms(reaction.reactants)
+    products = mapped_atoms(reaction.products)
+    for n in reactants.keys() & products.keys():
+        if reactants[n] != products[n]:
             raise UnresolvedStereo(
                 "mapping_or_representation_unresolved",
                 f"element/isotope changes at mapped atom {n}",
             )
 
 
-def match_stereo_stock(
-    mol: MoleculeContainer,
-    reqs: tuple[StereoRequirement, ...],
-    catalogue: BuildingBlockCatalogue,
-    cap: int,
-) -> tuple[MoleculeContainer, dict[str, Any]]:
-    key = inchi_key(mol)
-    constraints = (*reqs, *stereo_requirements(mol))
-    rejected = []
+def step_atom_owners(step, source):
+    """Require a documented correspondence for every product atom."""
+    if not source:
+        raise UnresolvedStereo(
+            "mapping_or_representation_unresolved",
+            "no provenance for reaction atom correspondence",
+        )
+    validate_mapping(step.reaction)
+    owners = atom_owners(step.reaction.reactants)
+    if missing := set(step.product) - owners.keys():
+        raise UnresolvedStereo(
+            "mapping_or_representation_unresolved",
+            f"product atoms {sorted(missing)} have no mapped reactant source",
+        )
+    return owners
+
+
+def stock_bucket(mol, catalogue, key, cap):
     bucket = match_building_blocks(catalogue, key)
     if selected := mol.meta.get("selected_stock"):
         bucket = tuple(r for r in bucket if matches_selected(r, selected))
@@ -239,84 +261,122 @@ def match_stereo_stock(
         raise UnresolvedStereo(
             "relative_or_mixture_stereo", "material/group semantics require review"
         )
-    connectivity = connectivity_key(mol)
-    for record in bucket:
-        if constraints and record.stereo_type not in ("", "absolute"):
-            rejected.append(
-                {
-                    "inchikey": record.inchikey,
-                    "reason": "unconfirmed_supplier_stereo",
-                    "stereo_type": record.stereo_type,
-                }
-            )
-            continue
-        try:
-            candidate = record_molecule(record.smiles, record.inchikey)
-        except ValueError as error:
-            rejected.append(
-                {
-                    "inchikey": record.inchikey,
-                    "reason": "invalid_stock_record",
-                    "detail": str(error),
-                }
-            )
-            continue
-        if constraints and has_stereo_groups(candidate):
-            rejected.append(
-                {"inchikey": record.inchikey, "reason": "relative_or_mixture_stock"}
-            )
-            continue
-        if record.stereo_type not in ("", "absolute") or has_stereo_groups(candidate):
-            candidate = candidate.copy()
-            candidate.clean_stereo()
-        if connectivity_key(candidate) != connectivity:
-            rejected.append(
-                {"inchikey": record.inchikey, "reason": "connectivity_bucket_only"}
-            )
-            continue
-        compatible = []
-        for mapping in molecule_mappings(mol, candidate, cap):
-            mapped = tuple(r.remap(mapping) for r in constraints)
-            if all(stereo_sign(candidate, r) == r.sign for r in mapped):
-                compatible.append(mapping)
-        if compatible:
-            # Extra configurations are retained from the selected actual record.
-            candidate_reqs = stereo_requirements(candidate)
-            orientations = set()
-            for mapping in compatible:
-                inverse = {v: k for k, v in mapping.items()}
-                orientations.add(
-                    orientation_key(
-                        mol, tuple(r.remap(inverse) for r in candidate_reqs)
-                    )
-                )
-            if len(orientations) > 1:
-                raise UnresolvedStereo(
-                    "mapping_or_representation_unresolved",
-                    "stock record has stereo-distinct alignments",
-                )
-            selected = candidate.copy()
-            selected.remap({v: k for k, v in compatible[0].items()})
-            record_data = {
-                **selected_record(record),
-                "record_to_route_atom_map": {v: k for k, v in compatible[0].items()},
-                "compatible_mapping_count": len(compatible),
-                "rejected_candidates": rejected,
-            }
-            selected.meta["selected_stock"] = record_data
-            return selected, record_data
+    return bucket
+
+
+def stock_candidate(record, constrained, rejected):
+    """Respect the supplier declaration before considering atom correspondences."""
+    key = record.inchikey
+    absolute = record.stereo_type in ("", "absolute")
+    if constrained and not absolute:
         rejected.append(
-            {
-                "inchikey": record.inchikey,
-                "reason": "wrong_or_unspecified_configuration",
-            }
+            dict(
+                inchikey=key,
+                reason="unconfirmed_supplier_stereo",
+                stereo_type=record.stereo_type,
+            )
         )
+        return None
+    try:
+        candidate = record_molecule(record.smiles, key)
+    except ValueError as error:
+        rejected.append(
+            dict(inchikey=key, reason="invalid_stock_record", detail=str(error))
+        )
+        return None
+    grouped = has_stereo_groups(candidate)
+    if constrained and grouped:
+        rejected.append(dict(inchikey=key, reason="relative_or_mixture_stock"))
+        return None
+    if not absolute or grouped:
+        return connectivity_copy(candidate)
+    return candidate
+
+
+def stock_alignments(mol, candidate, constraints, mappings):
+    """Require an explicit matching sign for every constraint on purchased stock."""
+    compatible = []
+    for mapping in mappings:
+        mapped = (r.remap(mapping) for r in constraints)
+        if all(stereo_sign(candidate, r) == r.sign for r in mapped):
+            compatible.append({v: k for k, v in mapping.items()})
+    if compatible:
+        verify_stock_orientation(mol, stereo_requirements(candidate), compatible)
+    return compatible
+
+
+def verify_stock_orientation(mol, reqs, compatible):
+    """Extra configurations on a symmetric record must not depend on map choice."""
+    orientations = {
+        orientation_key(mol, tuple(r.remap(inverse) for r in reqs))
+        for inverse in compatible
+    }
+    if len(orientations) > 1:
+        raise UnresolvedStereo(
+            "mapping_or_representation_unresolved",
+            "stock record has stereo-distinct alignments",
+        )
+
+
+def match_stereo_stock(
+    mol: MoleculeContainer,
+    reqs: tuple[StereoRequirement, ...],
+    catalogue: BuildingBlockCatalogue,
+    cap: int,
+) -> tuple[MoleculeContainer, dict[str, Any]]:
+    key = inchi_key(mol)
+    constraints = (*reqs, *stereo_requirements(mol))
+    rejected = []
+    bucket = stock_bucket(mol, catalogue, key, cap)
+    source = connectivity_copy(mol)
+    for record in bucket:
+        candidate = stock_candidate(record, bool(constraints), rejected)
+        if candidate is None:
+            continue
+        dest = connectivity_copy(candidate)
+        if str(source) != str(dest):
+            rejected.append(
+                dict(inchikey=record.inchikey, reason="connectivity_bucket_only")
+            )
+            continue
+        mappings = enumerate_correspondences(source, dest, cap)
+        maps = stock_alignments(mol, candidate, constraints, mappings)
+        if not maps:
+            rejected.append(
+                dict(
+                    inchikey=record.inchikey,
+                    reason="wrong_or_unspecified_configuration",
+                )
+            )
+            continue
+        selected = candidate.copy()
+        selected.remap(maps[0].copy())
+        record_data = {
+            **selected_record(record),
+            "record_to_route_atom_map": maps[0],
+            "compatible_mapping_count": len(maps),
+            "rejected_candidates": rejected,
+        }
+        selected.meta["selected_stock"] = record_data
+        return selected, record_data
     raise UnresolvedStereo(
         "required_stock_unavailable",
         f"no explicit compatible record in {key[:14]}",
         connectivity_prefix=key[:14],
         rejected_candidates=rejected,
     )
+
+
+def has_carbonyl_neighbor(product, n):
+    for k in product.neighbor_numbers(n):
+        if product.atom(k).atomic_number != 6:
+            continue
+        if any(
+            int(b) == 2 and product.atom(j).atomic_number == 8
+            for j, b in product.bond_items(k)
+        ):
+            return True
+    return False
 
 
 def chemistry_flags(
@@ -328,16 +388,7 @@ def chemistry_flags(
         if req.kind != "tetrahedron":
             continue
         n = req.atoms[0]
-        if not product.atom(n).implicit_hydrogens:
-            continue
-        if any(
-            product.atom(k).atomic_number == 6
-            and any(
-                int(b) == 2 and product.atom(j).atomic_number == 8
-                for j, b in product.bond_items(k)
-            )
-            for k in product.neighbor_numbers(n)
-        ):
+        if product.atom(n).implicit_hydrogens and has_carbonyl_neighbor(product, n):
             flags.append(
                 {
                     "target_atoms": req.target_atoms,
@@ -347,6 +398,193 @@ def chemistry_flags(
                 }
             )
     return flags
+
+
+def inherit_stock_stereo(product, reactants):
+    """Retain unchanged stock configurations unless symmetry removes a centre."""
+    for precursor in reactants:
+        for req in stereo_requirements(precursor):
+            if all(product.has_atom(n) for n in req.atoms) and all(
+                local_environment(product, n) == local_environment(precursor, n)
+                for n in req.atoms
+            ):
+                # Non-required stock stereo can disappear by symmetry;
+                # target-linked obligations are checked immediately below.
+                with suppress(UnresolvedStereo):
+                    assign_stereo(product, req)
+
+
+@dataclass
+class StereoReconstruction:
+    """Track constraints backward and the same assigned intermediates forward."""
+
+    result: StereoAudit
+    cap: int
+    requirements: dict[int, tuple[StereoRequirement, ...]] = field(default_factory=dict)
+    assignments: dict[int, MoleculeContainer] = field(default_factory=dict)
+    reviewed_steps: set[int] = field(default_factory=set)
+
+    def align_target(self, original, target, allow_unconstrained):
+        required = stereo_requirements(original)
+        if has_stereo_groups(original):
+            raise UnresolvedStereo(
+                "relative_or_mixture_stereo",
+                "target material/group semantics require review",
+            )
+        if not required and not allow_unconstrained:
+            raise UnresolvedStereo(
+                "mapping_or_representation_unresolved",
+                "original target has no supported explicit stereo requirement",
+            )
+        required, mapping, equivalent_mappings = align_stereo(
+            original, target, required, self.cap
+        )
+        self.requirements[id(target)] = required
+        self.result.ledger.append(
+            {
+                "stage": "target",
+                "mapping": mapping,
+                "equivalent_mappings": equivalent_mappings,
+                "requirements": [r.__dict__ for r in required],
+            }
+        )
+
+    def product_requirements(self, index, product):
+        """Merge explicit stereo with requirements inherited from later steps."""
+        reqs = self.requirements.get(id(product), ())
+        try:
+            reqs = tuple(dict.fromkeys((*reqs, *stereo_requirements(product))))
+            self.requirements[id(product)] = reqs
+        except UnresolvedStereo as exc:
+            self.result.add_issue(exc, index)
+        return reqs
+
+    def trace_step(self, index, step, source):
+        if chemistry_assessment(step.reaction) == "accepted":
+            self.reviewed_steps.add(index)
+        reqs = self.product_requirements(index, step.product)
+        entry = {
+            "stage": "step",
+            "step": index,
+            "mapping_source": source,
+            "source_reaction": step.reaction.meta.get("stereo_source_reaction"),
+            "source_atom_rebase": step.reaction.meta.get("stereo_atom_rebase"),
+            "reaction_before": format(step.reaction, "m"),
+            "requirements": [r.__dict__ for r in reqs],
+            "transfers": [],
+            "conditions": "not_evaluated",
+            "chemistry_flags": chemistry_flags(step.product, reqs),
+        }
+        self.result.ledger.append(entry)
+        try:
+            owners = step_atom_owners(step, source)
+        except UnresolvedStereo as exc:
+            self.result.add_issue(exc, index)
+            return
+        for req in reqs:
+            transfer = self.trace_requirement(index, step, req, owners)
+            if transfer is not None:
+                entry["transfers"].append(transfer)
+
+    def trace_requirement(self, index, step, req, owners):
+        try:
+            assign_stereo(step.product, req)
+            slot = transfer_stereo(
+                step.product, step.reaction.reactants, req, owners=owners
+            )
+        except UnresolvedStereo as exc:
+            if index in self.reviewed_steps and exc.reason in REVIEWABLE_STEREO_REASONS:
+                return dict(
+                    target_atoms=req.target_atoms,
+                    configuration="scoped_chemist_assessment",
+                )
+            self.result.add_issue(exc, index, req=req)
+            return None
+        child_id = id(step.reaction.reactants[slot])
+        self.requirements[child_id] = (*self.requirements.get(child_id, ()), req)
+        return dict(
+            target_atoms=req.target_atoms,
+            reactant_slot=slot,
+            atoms=req.atoms,
+            configuration="mapped_orientation_retained",
+        )
+
+    def can_assume_trivial(self, leaf, min_mol_size):
+        if not 0 < len(leaf) <= min_mol_size:
+            return False
+        return not self.requirements.get(id(leaf)) and not stereo_requirements(leaf)
+
+    def select_leaf(self, index, leaf, catalogue, min_mol_size):
+        reqs = self.requirements.get(id(leaf), ())
+        entry = {
+            "stage": "leaf",
+            "leaf": index,
+            "required_smiles": format(leaf, "m"),
+            "requirements": [r.__dict__ for r in reqs],
+        }
+        self.result.ledger.append(entry)
+        try:
+            selected, record = match_stereo_stock(leaf, reqs, catalogue, self.cap)
+            self.assignments[id(leaf)] = selected
+            entry["selected_stock"] = record
+        except UnresolvedStereo as exc:
+            if exc.reason == "required_stock_unavailable" and self.can_assume_trivial(
+                leaf, min_mol_size
+            ):
+                selected = leaf.copy()
+                selected.meta["assumed_trivial"] = min_mol_size
+                self.assignments[id(leaf)] = selected
+                entry["assumed_trivial"] = min_mol_size
+                return
+            self.result.add_issue(exc, leaf=index)
+            self.result.issues[-1]["target_atoms"] = sorted(
+                {n for r in reqs for n in r.target_atoms}
+            )
+
+    def replay_step(self, index, step):
+        reactants = tuple(self.assignments[id(m)] for m in step.reaction.reactants)
+        product = step.product.copy()
+        product.clean_stereo()
+        inherit_stock_stereo(product, reactants)
+        reqs = self.requirements.get(id(step.product), ())
+        for req in reqs:
+            if index in self.reviewed_steps:
+                assign_stereo(product, req)
+            if stereo_sign(product, req) != req.sign:
+                self.result.add_issue(
+                    UnresolvedStereo(
+                        "configuration_contradicted",
+                        "forward replay did not reproduce assigned configuration",
+                    ),
+                    index,
+                    req=req,
+                )
+        self.assignments[id(step.product)] = product
+        products = tuple(
+            product if m is step.product else m.copy() for m in step.reaction.products
+        )
+        reaction = ReactionContainer(
+            reactants,
+            products,
+            [m.copy() for m in step.reaction.reagents],
+            meta=deepcopy(step.reaction.meta),
+            name=step.reaction.name,
+        )
+        self.result.ledger.append(
+            {
+                "stage": "forward",
+                "step": index,
+                "reaction_after": format(reaction, "m"),
+                "required_configurations_checked": len(reqs),
+            }
+        )
+        return Step(reaction, product, step.origin, step.conditions)
+
+    def replay(self, route, provenance):
+        """Publish the complete route only after all mapped signs have been checked."""
+        steps = tuple(self.replay_step(i, step) for i, step in enumerate(route.steps))
+        if not self.result.issues:
+            self.result.route = Route(steps, provenance=provenance)
 
 
 def audit_stereo_inheritance(
@@ -377,193 +615,23 @@ def audit_stereo_inheritance(
     original_target = original_target.copy()
     working = deepcopy(route)
     result = StereoAudit(format(original_target, "m"))
-    requirements: dict[int, tuple[StereoRequirement, ...]] = {}
-    assignments = {}
-    reviewed_steps = set()
-
+    reconstruction = StereoReconstruction(result, max_mappings)
     try:
-        required = stereo_requirements(original_target)
-        if has_stereo_groups(original_target):
-            raise UnresolvedStereo(
-                "relative_or_mixture_stereo",
-                "target material/group semantics require review",
-            )
-        if not required and not allow_unconstrained_target:
-            raise UnresolvedStereo(
-                "mapping_or_representation_unresolved",
-                "original target has no supported explicit stereo requirement",
-            )
-        required, mapping, equivalent_mappings = align_stereo(
-            original_target, working.target, required, max_mappings
-        )
-        requirements[id(working.target)] = required
-        result.ledger.append(
-            {
-                "stage": "target",
-                "mapping": mapping,
-                "equivalent_mappings": equivalent_mappings,
-                "requirements": [r.__dict__ for r in required],
-            }
+        reconstruction.align_target(
+            original_target, working.target, allow_unconstrained_target
         )
     except UnresolvedStereo as exc:
         result.add_issue(exc)
         return result
 
     for index in reversed(range(len(working.steps))):
-        step = working.steps[index]
-        if chemistry_assessment(step.reaction) == "accepted":
-            reviewed_steps.add(index)
-        reqs = requirements.get(id(step.product), ())
-        try:
-            reqs = tuple(dict.fromkeys((*reqs, *stereo_requirements(step.product))))
-            requirements[id(step.product)] = reqs
-        except UnresolvedStereo as exc:
-            result.add_issue(exc, index)
-        entry = {
-            "stage": "step",
-            "step": index,
-            "mapping_source": mapping_sources.get(index),
-            "source_reaction": step.reaction.meta.get("stereo_source_reaction"),
-            "source_atom_rebase": step.reaction.meta.get("stereo_atom_rebase"),
-            "reaction_before": format(step.reaction, "m"),
-            "requirements": [r.__dict__ for r in reqs],
-            "transfers": [],
-            "conditions": "not_evaluated",
-            "chemistry_flags": chemistry_flags(step.product, reqs),
-        }
-        result.ledger.append(entry)
-        owners = atom_owners(step.reaction.reactants)
-        try:
-            if not mapping_sources.get(index):
-                raise UnresolvedStereo(
-                    "mapping_or_representation_unresolved",
-                    "no provenance for reaction atom correspondence",
-                )
-            validate_mapping(step.reaction)
-            precursor_atoms = {n for mol in step.reaction.reactants for n in mol}
-            if missing := set(step.product) - precursor_atoms:
-                raise UnresolvedStereo(
-                    "mapping_or_representation_unresolved",
-                    f"product atoms {sorted(missing)} have no mapped reactant source",
-                )
-            for req in reqs:
-                try:
-                    assign_stereo(step.product, req)
-                    slot = transfer_stereo(
-                        step.product, step.reaction.reactants, req, owners=owners
-                    )
-                    child = step.reaction.reactants[slot]
-                    requirements[id(child)] = (*requirements.get(id(child), ()), req)
-                    entry["transfers"].append(
-                        {
-                            "target_atoms": req.target_atoms,
-                            "reactant_slot": slot,
-                            "atoms": req.atoms,
-                            "configuration": "mapped_orientation_retained",
-                        }
-                    )
-                except UnresolvedStereo as exc:
-                    if (
-                        index in reviewed_steps
-                        and exc.reason in REVIEWABLE_STEREO_REASONS
-                    ):
-                        entry["transfers"].append(
-                            {
-                                "target_atoms": req.target_atoms,
-                                "configuration": "scoped_chemist_assessment",
-                            }
-                        )
-                    else:
-                        result.add_issue(exc, index, req=req)
-        except UnresolvedStereo as exc:
-            result.add_issue(exc, index)
-
+        reconstruction.trace_step(
+            index, working.steps[index], mapping_sources.get(index)
+        )
     for index, leaf in enumerate(working.leaves()):
-        reqs = requirements.get(id(leaf), ())
-        entry = {
-            "stage": "leaf",
-            "leaf": index,
-            "required_smiles": format(leaf, "m"),
-            "requirements": [r.__dict__ for r in reqs],
-        }
-        result.ledger.append(entry)
-        try:
-            selected, record = match_stereo_stock(leaf, reqs, catalogue, max_mappings)
-            assignments[id(leaf)] = selected
-            entry["selected_stock"] = record
-        except UnresolvedStereo as exc:
-            if (
-                exc.reason == "required_stock_unavailable"
-                and 0 < len(leaf) <= min_mol_size
-                and not reqs
-                and not stereo_requirements(leaf)
-            ):
-                selected = leaf.copy()
-                selected.meta["assumed_trivial"] = min_mol_size
-                assignments[id(leaf)] = selected
-                entry["assumed_trivial"] = min_mol_size
-                continue
-            result.add_issue(exc, leaf=index)
-            result.issues[-1]["target_atoms"] = sorted(
-                {n for r in reqs for n in r.target_atoms}
-            )
-
-    if result.issues:
-        return result
-
-    # Forward reconstruction uses the very same assigned intermediate objects.
-    # Reapply unchanged stereo from actual stock, then check every required sign.
-    rebuilt = []
-    for index, step in enumerate(working.steps):
-        reactants = tuple(assignments[id(m)] for m in step.reaction.reactants)
-        product = step.product.copy()
-        product.clean_stereo()
-        for precursor in reactants:
-            for req in stereo_requirements(precursor):
-                if all(product.has_atom(n) for n in req.atoms) and all(
-                    local_environment(product, n) == local_environment(precursor, n)
-                    for n in req.atoms
-                ):
-                    # Non-required stock stereo can disappear by symmetry;
-                    # target-linked obligations are checked immediately below.
-                    with suppress(UnresolvedStereo):
-                        assign_stereo(product, req)
-        for req in requirements.get(id(step.product), ()):
-            if index in reviewed_steps:
-                assign_stereo(product, req)
-            if stereo_sign(product, req) != req.sign:
-                result.add_issue(
-                    UnresolvedStereo(
-                        "configuration_contradicted",
-                        "forward replay did not reproduce assigned configuration",
-                    ),
-                    index,
-                    req=req,
-                )
-        assignments[id(step.product)] = product
-        products = tuple(
-            product if m is step.product else m.copy() for m in step.reaction.products
-        )
-        reaction = ReactionContainer(
-            reactants,
-            products,
-            [m.copy() for m in step.reaction.reagents],
-            meta=deepcopy(step.reaction.meta),
-            name=step.reaction.name,
-        )
-        rebuilt.append(Step(reaction, product, step.origin, step.conditions))
-        result.ledger.append(
-            {
-                "stage": "forward",
-                "step": index,
-                "reaction_after": format(reaction, "m"),
-                "required_configurations_checked": len(
-                    requirements.get(id(step.product), ())
-                ),
-            }
-        )
+        reconstruction.select_leaf(index, leaf, catalogue, min_mol_size)
     if not result.issues:
-        result.route = Route(tuple(rebuilt), provenance=route.provenance)
+        reconstruction.replay(working, route.provenance)
     return result
 
 

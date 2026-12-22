@@ -5,18 +5,17 @@ Three-stage concurrent pipeline:
 """
 
 import logging
-import os
 import signal
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass, field
 from itertools import chain, count
 from math import inf
 from pathlib import Path
-from queue import Queue
-from typing import Literal
+from typing import Literal, TextIO
 
 import torch
 from chython.containers import ReactionContainer
@@ -49,7 +48,11 @@ from synplan.utils.files import (
     write_error_row,
     write_error_tsv_header,
 )
-from synplan.utils.parallel import default_num_workers, select_device
+from synplan.utils.parallel import (
+    _shutdown_process_pool_executor,
+    default_num_workers,
+    select_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,92 +135,79 @@ def _side_info(molecules):
     return atom_map, adj, atomic_nums, mask
 
 
+def match_attention(reactants, products, attention, multiplier):
+    """Match like elements, preferring neighbours of already matched atoms."""
+    r_map, r_adj, r_atoms, r_mask = reactants
+    p_map, p_adj, p_atoms, p_mask = products
+    ram = concatenate([r_mask, zeros(len(p_mask) - 1, dtype=bool)])
+    pam = concatenate([zeros(len(r_mask), dtype=bool), p_mask[1:]])
+    scores = (attention[ix_(pam, ram)] + attention[ix_(ram, pam)].T) * (
+        p_atoms[:, None] == r_atoms
+    )
+
+    mapping = {}
+    scope = zeros(len(p_map), dtype=bool)
+    unseen = ones(len(p_map), dtype=bool)
+    for _ in p_map:
+        rows = nonzero(scope)[0]
+        candidates = scores[rows] if rows.size else scores
+        i, j = unravel_index(argmax(candidates), candidates.shape)
+        if rows.size:
+            i = rows[i]
+        if isclose(scores[i, j], 0.0):
+            mapping.update(dict.fromkeys(set(p_map).difference(mapping), 0))
+            break
+        mapping[p_map[i]] = r_map[j]
+        scores[ix_(p_adj[i], r_adj[j])] *= multiplier
+        scores[i] = scores[:, j] = 0
+        unseen[i] = scope[i] = False
+        scope[p_adj[i] & unseen] = True
+    return mapping
+
+
+def renumber_molecules(molecules, numbers):
+    """Apply one sequence of fresh atom IDs across a reaction side."""
+    ids = {n: next(numbers) for mol in molecules for n in mol}
+    for mol in molecules:
+        mol.remap(ids)
+    return ids
+
+
+def apply_atom_mapping(rxn, reactant_ids, mapping, fixed):
+    """Keep deduplicated IDs, otherwise number reactants, new products, then reagents."""
+    if fixed:
+        reactants = {n: n for n in reactant_ids}
+    else:
+        reactants = renumber_molecules(rxn.reactants, count(1))
+
+    fresh = count(max(reactants.values()) + 1)
+    products = {n: reactants.get(m) or next(fresh) for n, m in mapping.items()}
+    for mol in rxn.products:
+        mol.remap(products)
+    if not fixed:
+        renumber_molecules(rxn.reagents, fresh)
+    rxn.flush_cache()
+
+
 def _map_reaction(rxn, am, multiplier=1.75):
     """Apply atom-atom mapping using a pre-computed attention matrix."""
-    # Deduplicate atom indices within each side.
     c = count(1)
     _fix_dupes(list(chain(rxn.reactants, rxn.reagents)), c)
     _fix_dupes(list(rxn.products), c)
     fixed = next(c) != 1
     if fixed:
         rxn.flush_cache()
-
-    r_map, r_adj, r_atoms, r_mask = _side_info(list(rxn.reactants))
-    p_map, p_adj, p_atoms, p_mask = _side_info(list(rxn.products))
-    rg_map = [n for m in rxn.reagents for n in m]
-    ra, pa = len(r_map), len(p_map)
-
-    if not ra or not pa:
+    reactants = _side_info(rxn.reactants)
+    products = _side_info(rxn.products)
+    if not reactants[0] or not products[0]:
         return False
 
-    # Build padded role masks for the combined attention matrix.
-    pad_r = zeros(len(p_mask) - 1, dtype=bool)
-    pad_p = zeros(len(r_mask), dtype=bool)
-    ram = concatenate([r_mask, pad_r])
-    pam = concatenate([pad_p, p_mask[1:]])
-
-    # Extract cross-attention filtered by matching element types.
-    am = (am[ix_(pam, ram)] + am[ix_(ram, pam)].T) * (p_atoms[:, None] == r_atoms)
-
-    # Greedy matching: pick highest-attention pairs, boosting neighbours.
-    mapping = {}
-    scope = zeros(pa, dtype=bool)
-    seen = ones(pa, dtype=bool)
-
-    for x in range(pa):
-        if not x:
-            i, j = unravel_index(argmax(am), am.shape)
-        else:
-            ams = am[scope]
-            if ams.size:
-                i, j = unravel_index(argmax(ams), ams.shape)
-                i = nonzero(scope)[0][i]
-            else:
-                i, j = unravel_index(argmax(am), am.shape)
-
-        if isclose(am[i, j], 0.0):
-            for n in set(p_map).difference(mapping):
-                mapping[n] = 0
-            break
-
-        mapping[p_map[i]] = r_map[j]
-        am[ix_(p_adj[i], r_adj[j])] *= multiplier
-        am[i] = am[:, j] = 0
-        seen[i] = False
-        scope[i] = False
-        scope[p_adj[i] & seen] = True
-
-    # Apply the discovered mapping back to the reaction.
+    mapping = match_attention(reactants, products, am, multiplier)
     if any(n != m for n, m in mapping.items()):
-        if fixed:
-            r_mapping = {n: n for n in r_map}
-        else:
-            r_mapping = {m: n for n, m in enumerate(r_map, 1)}
-            for m in rxn.reactants:
-                m.remap(r_mapping)
-
-        nm = max(r_mapping.values()) if r_mapping else 0
-        p_mapping = {}
-        for n, m in mapping.items():
-            if m_val := r_mapping.get(m):
-                p_mapping[n] = m_val
-            else:
-                nm += 1
-                p_mapping[n] = nm
-        for m in rxn.products:
-            m.remap(p_mapping)
-
-        if not fixed:
-            rg_mapping = {m: n for n, m in enumerate(rg_map, nm + 1)}
-            for m in rxn.reagents:
-                m.remap(rg_mapping)
-
-        rxn.flush_cache()
+        apply_atom_mapping(rxn, reactants[0], mapping, fixed)
         fixed = True
-
     fixed = rxn.fix_groups_mapping() or fixed
-    fixed = rxn.fix_mapping() or fixed
-    return fixed
+    return rxn.fix_mapping() or fixed
 
 
 # -- Single-reaction helper --------------------------------------------------
@@ -236,22 +226,48 @@ def map_reaction(
     :param no_amp: Disable automatic mixed precision.
     :returns: The same reaction object with atom-atom mapping applied.
     """
-    dev = select_device(device)
-    use_amp = not no_amp and dev.type in ("cuda", "mps")
-
-    model = Model()
-    model.to(dev).eval()
-
-    with torch.no_grad():
-        attns = _batched_attention(
-            model, [rxn], batch_size=1, device=dev, use_amp=use_amp
-        )
-
-    _map_reaction(rxn, attns[0])
+    inference = MappingInference(device, no_amp)
+    _map_reaction(rxn, inference.attention([rxn], 1)[0])
     return rxn
 
 
 # -- GPU inference -----------------------------------------------------------
+
+
+class MappingInference:
+    """Share the model and device settings across batches of reactions."""
+
+    def __init__(self, device, no_amp):
+        self.device = select_device(device)
+        self.use_amp = not no_amp and self.device.type in ("cuda", "mps")
+        self.model = Model()
+        self.model.to(self.device).eval()
+
+    @torch.no_grad()
+    def attention(self, reactions, batch_size):
+        return _batched_attention(
+            self.model, reactions, batch_size, self.device, self.use_amp
+        )
+
+
+def reaction_size(reaction):
+    return sum(map(len, chain(reaction.reactants, reaction.products)))
+
+
+def attention_weights(model, batch, amp_ctx):
+    atoms, neighbors, distances, roles = batch
+    n = atoms.size(1)
+    mask = torch.zeros_like(roles, dtype=torch.float).masked_fill_(roles == 0, -inf)
+    mask = mask.view(-1, 1, 1, n).expand(-1, model.nhead, n, -1)
+    with amp_ctx:
+        x = model.molecule_encoder((atoms, neighbors, distances)) * (
+            roles > 1
+        ).unsqueeze_(-1)
+        x = x + model.role_encoder(roles)
+        for layer in model.layers[:-1]:
+            x, _ = layer(x, mask)
+        _, weights = model.layers[-1](x, mask, need_embedding=False, need_weights=True)
+    return [matrix.float().cpu().numpy() for matrix in weights]
 
 
 def _batched_attention(model, reactions, batch_size, device, use_amp=False):
@@ -260,15 +276,7 @@ def _batched_attention(model, reactions, batch_size, device, use_amp=False):
         return []
 
     # Sort by size for efficient batching, then restore original order.
-    sizes = [
-        sum(len(m) for m in rxn.reactants) + sum(len(m) for m in rxn.products)
-        for rxn in reactions
-    ]
-    order = sorted(range(len(reactions)), key=lambda i: sizes[i])
-    inv = [0] * len(reactions)
-    for new, old in enumerate(order):
-        inv[old] = new
-
+    order = sorted(range(len(reactions)), key=lambda i: reaction_size(reactions[i]))
     attns: list = [None] * len(reactions)
     amp_ctx = torch.autocast(device.type) if use_amp else nullcontext()
 
@@ -280,33 +288,10 @@ def _batched_attention(model, reactions, batch_size, device, use_amp=False):
         collate_fn=collate_encoded_reactions,
     )
 
-    pos = 0
+    positions = iter(order)
     for batch in dl:
-        batch = batch.to(device)
-        atoms, neighbors, distances, roles = batch
-        n = atoms.size(1)
-        bs = atoms.size(0)
-
-        d_mask = torch.zeros_like(roles, dtype=torch.float).masked_fill_(
-            roles == 0, -inf
-        )
-        d_mask = d_mask.view(-1, 1, 1, n).expand(-1, model.nhead, n, -1)
-
-        with amp_ctx:
-            x = model.molecule_encoder((atoms, neighbors, distances)) * (
-                roles > 1
-            ).unsqueeze_(-1)
-            x = x + model.role_encoder(roles)
-            for lr in model.layers[:-1]:
-                x, _ = lr(x, d_mask)
-            _, attn = model.layers[-1](
-                x, d_mask, need_embedding=False, need_weights=True
-            )
-
-        for j in range(bs):
-            attns[pos + j] = attn[j].float().cpu().numpy()
-        pos += bs
-        del batch, atoms, neighbors, distances, roles, d_mask, x, attn
+        for matrix in attention_weights(model, batch.to(device), amp_ctx):
+            attns[next(positions)] = matrix
 
     # Free GPU memory between chunks.
     if device.type == "mps":
@@ -314,10 +299,130 @@ def _batched_attention(model, reactions, batch_size, device, use_amp=False):
     elif device.type == "cuda":
         torch.cuda.empty_cache()
 
-    return [attns[inv[i]] for i in range(len(reactions))]
+    return attns
 
 
 # -- Main pipeline -----------------------------------------------------------
+
+
+def worker_results(pool, worker, items, *, timeout):
+    """Submit one chunk concurrently and keep results in source order."""
+    stage = "parse" if worker is parse_one else "mapping"
+    futures = [pool.submit(worker, item) for item in items]
+    for future in futures:
+        try:
+            yield future.result(timeout=timeout)
+        except FuturesTimeoutError:
+            future.cancel()
+            yield None, f"{stage} timeout"
+        except Exception as error:
+            yield None, f"{stage} worker: {error}"
+
+
+@dataclass
+class MappingChunk:
+    """Keep row provenance through parsing, inference and formatting."""
+
+    offset: int
+    items: list
+    reactions: list = field(default_factory=list)
+    indices: list[int] = field(default_factory=list)
+    failures: list = field(default_factory=list)
+
+    def infer(self, inference, batch_size):
+        if not self.reactions:
+            return []
+        try:
+            return inference.attention(self.reactions, batch_size)
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+            logger.warning("GPU OOM (%d rxns)", len(self.reactions))
+            self.failures.extend((i, "GPU out of memory") for i in self.indices)
+            self.reactions.clear()
+            self.indices.clear()
+            return []
+
+    def write_failures(self, output):
+        for index, error in self.failures:
+            # RDF records use the first line. Preserve source fields in SMILES.
+            item = self.items[index]
+            line = item.partition("\n")[0] if isinstance(item, str) else str(item)
+            original, info = extract_origin_fields(line, fmt="smi")
+            details = parse_error_message(tsv_safe(str(error)), default_stage="mapping")
+            write_error_row(output, original, info, *details)
+
+
+def parse_chunk(chunks, pool, timeout):
+    raw = next(chunks, None)
+    if raw is None:
+        return None
+    chunk = MappingChunk(*raw)
+    results = worker_results(pool, parse_one, chunk.items, timeout=timeout)
+    for i, (rxn, error) in enumerate(results):
+        if rxn is None:
+            chunk.failures.append((i, error))
+        else:
+            chunk.reactions.append(rxn)
+            chunk.indices.append(i)
+    return chunk
+
+
+@dataclass
+class MappingPipeline:
+    """Overlap parsing, inference and ordered output for a single mapping run."""
+
+    output: TextIO
+    errors: TextIO | None
+    progress: tqdm
+    fmt: str
+    mapped: int = 0
+    failed: int = 0
+
+    def write(self, chunk, attention, pool, timeout):
+        pairs = zip(chunk.reactions, attention, strict=True)
+        results = worker_results(pool, _map_and_format, pairs, timeout=timeout)
+        for i, (smiles, error) in zip(chunk.indices, results, strict=True):
+            if smiles is None:
+                if error == "mapping timeout":
+                    logger.warning(
+                        "Mapping timeout for reaction at offset %d+%d", chunk.offset, i
+                    )
+                chunk.failures.append((i, error))
+            else:
+                self.output.write(
+                    _append_smi_source_fields(smiles, chunk.items[i], self.fmt) + "\n"
+                )
+                self.mapped += 1
+        self.failed += len(chunk.failures)
+        if self.errors:
+            chunk.write_failures(self.errors)
+        self.progress.update(len(chunk.items))
+
+    def run(self, chunks, inference, config, workers, stop):
+        worker_timeout = config.worker_timeout or None
+        with ExitStack() as stack:
+            threads = stack.enter_context(ThreadPoolExecutor(max_workers=2))
+            pool = ProcessPoolExecutor(
+                max_workers=workers,
+                initializer=init_parse_worker,
+                initargs=(self.fmt,),
+            )
+            stack.callback(_shutdown_process_pool_executor, pool, force_terminate=True)
+
+            # One chunk ahead and one behind inference. Await every write in order
+            # so an I/O failure cannot be mistaken for a graceful stop.
+            parsing = threads.submit(parse_chunk, chunks, pool, worker_timeout)
+            writing = None
+            while not stop.is_set() and (chunk := parsing.result()) is not None:
+                parsing = threads.submit(parse_chunk, chunks, pool, worker_timeout)
+                attention = chunk.infer(inference, config.batch_size)
+                if writing is not None:
+                    writing.result()
+                writing = threads.submit(
+                    self.write, chunk, attention, pool, worker_timeout
+                )
+            if writing is not None:
+                writing.result()
 
 
 def map_reactions_from_file(
@@ -337,256 +442,60 @@ def map_reactions_from_file(
     :param mapped_reaction_data_path: Output file for mapped reactions.
     :param num_workers: CPU worker processes (0 = auto).
     :param silent: Suppress progress bar.
-    :param ignore_errors: Failed reactions pass through as original SMILES.
-    :param error_file_path: TSV for failures (default: ``<output>.errors.tsv``).
+    :param ignore_errors: Write failed records to a default error TSV when no path is supplied.
+    :param error_file_path: Explicit TSV path for failures. Failed reactions are omitted from the mapped output.
     """
     input_path = Path(input_reaction_data_path)
     output_path = Path(mapped_reaction_data_path)
 
-    dev = select_device(config.device)
-    use_amp = not config.no_amp and dev.type in ("cuda", "mps")
     workers = num_workers if num_workers > 0 else default_num_workers()
-    worker_timeout = config.worker_timeout or None  # 0 means no timeout
 
-    _error_path: Path | None = None
+    error_path: Path | None = None
     if error_file_path is not None:
-        _error_path = Path(error_file_path)
+        error_path = Path(error_file_path)
     elif ignore_errors:
-        _error_path = output_path.with_suffix(".errors.tsv")
-
-    logger.info("Device: %s  AMP: %s  Workers: %d", dev, use_amp, workers)
+        error_path = output_path.with_suffix(".errors.tsv")
 
     raw_reader = RawReactionReader(input_path)
-    fmt = raw_reader.format
 
     total = raw_reader.count()
     logger.info("Total: %d reactions", total)
 
-    model = Model()
-    model.to(dev).eval()
+    inference = MappingInference(config.device, config.no_amp)
+    logger.info(
+        "Device: %s  AMP: %s  Workers: %d", inference.device, inference.use_amp, workers
+    )
 
-    # Bounded queues connect the three stages.
-    parsed_q: Queue = Queue(maxsize=4)
-    mapped_q: Queue = Queue(maxsize=4)
     stop = threading.Event()
-    errors: dict[str, Exception | None] = {
-        "parser": None,
-        "writer": None,
-        "gpu": None,
-    }
-    stats = {"mapped": 0, "failed": 0}
 
-    _TIMEOUT = 2.0  # polling interval for stop-event checks
-
-    def _put(q, item):
-        """Put with periodic stop-event polling."""
-        while not stop.is_set():
-            try:
-                q.put(item, timeout=_TIMEOUT)
-                return
-            except Exception:
-                continue
-
-    # -- Stage 1: read + parse -----------------------------------------------
-    def _parser(pool):
-        try:
-            for offset, items in raw_reader.iter_chunks(config.chunk_size):
-                if stop.is_set():
-                    break
-                futures = [pool.submit(parse_one, item) for item in items]
-                rxns, idx, fails = [], [], []
-                for i, fut in enumerate(futures):
-                    try:
-                        rxn, err = fut.result(timeout=worker_timeout)
-                        if rxn is not None:
-                            rxns.append(rxn)
-                            idx.append(i)
-                        else:
-                            fails.append((i, items[i], err))
-                    except FuturesTimeoutError:
-                        fut.cancel()
-                        fails.append((i, items[i], "parse timeout"))
-                    except Exception as e:
-                        fails.append((i, items[i], f"parse worker: {e}"))
-                _put(parsed_q, (offset, items, rxns, idx, fails))
-        except Exception as e:
-            errors["parser"] = e
-            stop.set()
-        finally:
-            parsed_q.put(None)
-
-    # -- Stage 3: map + format + write ---------------------------------------
-    def _writer(pool, out, fail_out, pbar):
-        try:
-            while (item := mapped_q.get()) is not None:
-                offset, raw_items, rxns, attns, idx, fails = item
-
-                if rxns:
-                    futures = [
-                        pool.submit(_map_and_format, (rxn, attn))
-                        for rxn, attn in zip(rxns, attns)
-                    ]
-                    results = []
-                    for fi, fut in enumerate(futures):
-                        try:
-                            results.append(fut.result(timeout=worker_timeout))
-                        except FuturesTimeoutError:
-                            fut.cancel()
-                            results.append((None, "mapping timeout"))
-                            logger.warning(
-                                "Mapping timeout for reaction at offset %d+%d",
-                                offset,
-                                idx[fi],
-                            )
-                        except Exception as e:
-                            results.append((None, f"mapping worker: {e}"))
-                else:
-                    results = []
-
-                n_ok = 0
-                for ri, (smi, err) in enumerate(results):
-                    ci = idx[ri]
-                    if smi is not None:
-                        out.write(
-                            _append_smi_source_fields(smi, raw_items[ci], fmt) + "\n"
-                        )
-                        n_ok += 1
-                    else:
-                        fails.append((ci, raw_items[ci], err))
-
-                stats["failed"] += len(fails)
-                stats["mapped"] += n_ok
-
-                if fail_out:
-                    for _fi, fl, fe in fails:
-                        # Truncate RDF blocks to first line; SMILES records pass
-                        # through extract_origin_fields which splits off
-                        # tab-separated source columns into ``source_info``.
-                        fl_short = fl.split("\n")[0] if "\n" in fl else fl
-                        original, source_info = extract_origin_fields(
-                            fl_short, fmt="smi"
-                        )
-                        stage, error_type, message = parse_error_message(
-                            tsv_safe(str(fe)), default_stage="mapping"
-                        )
-                        write_error_row(
-                            fail_out,
-                            original,
-                            source_info,
-                            stage,
-                            error_type,
-                            message,
-                        )
-
-                pbar.update(len(raw_items))
-        except Exception as e:
-            errors["writer"] = e
-            stop.set()
-
-    # -- Signal handling for graceful shutdown --------------------------------
-    _original_sigterm = signal.getsignal(signal.SIGTERM)
-
-    def _handle_sigterm(signum, frame):
+    def handle_sigterm(signum, frame):
         logger.warning("SIGTERM received — stopping mapping pipeline")
         stop.set()
 
-    signal.signal(signal.SIGTERM, _handle_sigterm)
-
-    # -- Run pipeline --------------------------------------------------------
-    out = fail_out = None
     t0 = time.perf_counter()
-    try:
-        out = open(output_path, "w", encoding="utf-8")
-        if _error_path:
-            fail_out = open(_error_path, "w", encoding="utf-8")
-            write_error_tsv_header(fail_out)
-
-        pool = ProcessPoolExecutor(
-            max_workers=workers,
-            initializer=init_parse_worker,
-            initargs=(fmt,),
+    with ExitStack() as stack:
+        previous = signal.signal(signal.SIGTERM, handle_sigterm)
+        stack.callback(signal.signal, signal.SIGTERM, previous)
+        out = stack.enter_context(output_path.open("w", encoding="utf-8"))
+        errors = None
+        if error_path:
+            errors = stack.enter_context(error_path.open("w", encoding="utf-8"))
+            write_error_tsv_header(errors)
+        progress = stack.enter_context(
+            tqdm(total=total, desc="Mapping", unit="rxn", disable=silent)
         )
-        pbar = tqdm(total=total, desc="Mapping", unit="rxn", disable=silent)
-
-        try:
-            thr_p = threading.Thread(target=_parser, args=(pool,), daemon=True)
-            thr_w = threading.Thread(
-                target=_writer,
-                args=(pool, out, fail_out, pbar),
-                daemon=True,
-            )
-            thr_p.start()
-            thr_w.start()
-
-            # Stage 2 (main thread): GPU inference
-            try:
-                while not stop.is_set():
-                    item = parsed_q.get()
-                    if item is None:
-                        break
-                    offset, raw_items, rxns, idx, fails = item
-
-                    if rxns:
-                        try:
-                            with torch.no_grad():
-                                attns = _batched_attention(
-                                    model,
-                                    rxns,
-                                    config.batch_size,
-                                    dev,
-                                    use_amp,
-                                )
-                        except torch.cuda.OutOfMemoryError:
-                            torch.cuda.empty_cache()
-                            logger.warning("GPU OOM (%d rxns)", len(rxns))
-                            for i in idx:
-                                fails.append((i, raw_items[i], "GPU out of memory"))
-                            rxns, idx, attns = [], [], []
-                    else:
-                        attns = []
-
-                    _put(mapped_q, (offset, raw_items, rxns, attns, idx, fails))
-            except Exception as e:
-                errors["gpu"] = e
-                stop.set()
-            finally:
-                mapped_q.put(None)
-                thr_p.join(timeout=10)
-                thr_w.join(timeout=10)
-        finally:
-            pbar.close()
-            # Collect worker PIDs before shutdown so we can force-kill if needed
-            worker_pids = [p.pid for p in pool._processes.values() if p.pid is not None]
-            pool.shutdown(wait=False, cancel_futures=True)
-            # Force-kill lingering workers to avoid atexit deadlock (gh-115634)
-            import contextlib
-
-            for pid in worker_pids:
-                with contextlib.suppress(ProcessLookupError, OSError):
-                    os.kill(pid, signal.SIGKILL)
-
-    finally:
-        if out:
-            out.close()
-        if fail_out:
-            fail_out.close()
-        # Restore original signal handler
-        signal.signal(signal.SIGTERM, _original_sigterm)
+        pipeline = MappingPipeline(out, errors, progress, raw_reader.format)
+        chunks = raw_reader.iter_chunks(config.chunk_size)
+        pipeline.run(chunks, inference, config, workers, stop)
 
     elapsed = time.perf_counter() - t0
 
-    # Only raise if NOT a graceful stop (SIGTERM)
-    if not stop.is_set():
-        for exc in errors.values():
-            if exc is not None:
-                raise exc
-
-    throughput = total / elapsed if elapsed > 0 else 0
+    throughput = (pipeline.mapped + pipeline.failed) / elapsed if elapsed > 0 else 0
     summary = (
-        f"Mapped {stats['mapped']}, failed {stats['failed']} "
+        f"Mapped {pipeline.mapped}, failed {pipeline.failed} "
         f"in {elapsed:.1f}s ({throughput:.0f} rxn/s)"
     )
     print(summary)
     logger.info(summary)
-    if _error_path and stats["failed"]:
-        logger.info("Errors written to: %s", _error_path)
+    if error_path and pipeline.failed:
+        logger.info("Errors written to: %s", error_path)

@@ -126,3 +126,57 @@ class TestMappingCLI:
     def test_listed_in_help(self):
         result = CliRunner().invoke(synplan, ["--help"])
         assert "reaction_mapping" in result.output
+
+
+@pytest.fixture
+def mapping_pipeline(tmp_path, monkeypatch):
+    """Run the actual parser and writer without a device or model weights."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from synplan.chem.reaction.curation import mapping
+
+    monkeypatch.setattr(mapping, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(mapping, "Model", mapping.torch.nn.Identity)
+    source = tmp_path / "input.smi"
+    source.write_text("CCO>>CC=O\tfirst\nCC\tbad\nC>>C\tlast\n")
+    output = tmp_path / "mapped.smi"
+
+    def run():
+        mapping.map_reactions_from_file(
+            MappingConfig(device="cpu", chunk_size=1),
+            source,
+            output,
+            num_workers=2,
+            ignore_errors=True,
+        )
+        return output
+
+    return mapping, run
+
+
+def test_mapping_preserves_order_across_empty_chunks(mapping_pipeline, monkeypatch):
+    mapping, run = mapping_pipeline
+    monkeypatch.setattr(mapping, "_batched_attention", lambda *args: [None])
+    monkeypatch.setattr(mapping, "_map_and_format", lambda pair: (str(pair[0]), None))
+    output = run()
+    rows = output.read_text().splitlines()
+    assert [row.split("\t")[-1] for row in rows] == ["first", "last"]
+    assert "CC\tbad\t" in output.with_suffix(".errors.tsv").read_text()
+
+
+@pytest.mark.parametrize("stage", ["parse_chunk", "_batched_attention", "write"])
+def test_mapping_stage_failure_reaches_caller(mapping_pipeline, monkeypatch, stage):
+    import signal
+
+    mapping, run = mapping_pipeline
+    original = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr(mapping, "_batched_attention", lambda *args: [None])
+
+    def fail(*args):
+        raise RuntimeError("stage failed")
+
+    owner = mapping.MappingPipeline if stage == "write" else mapping
+    monkeypatch.setattr(owner, stage, fail)
+    with pytest.raises(RuntimeError, match="stage failed"):
+        run()
+    assert signal.getsignal(signal.SIGTERM) == original

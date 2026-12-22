@@ -8,6 +8,7 @@ import pickle
 import shutil
 import warnings
 import zipfile
+from itertools import chain, count
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Union
 
@@ -46,7 +47,7 @@ _MAX_REGULAR_ATOM_NUMBER = 10**9
 logger = logging.getLogger(__name__)
 
 
-def _extract_zip(zip_path: Path, out_dir: Path) -> None:
+def _extract_zip(zip_path: Path, out_dir: Path, *, verbose=False) -> None:
     """Extract a zip into `out_dir` only if its contents are missing."""
     out_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -54,6 +55,27 @@ def _extract_zip(zip_path: Path, out_dir: Path) -> None:
             target = out_dir / name
             if not target.exists():
                 zf.extract(name, out_dir)
+                if verbose:
+                    print(f"Extracted {name} to {out_dir}")
+
+
+def download_file(repo, root, subfolder, filename):
+    """Return the local path of one repository file, preserving subfolders."""
+    return Path(
+        hf_hub_download(
+            repo_id=repo, subfolder=subfolder, filename=filename, local_dir=str(root)
+        )
+    )
+
+
+def relocate_downloads(root, relocate_map):
+    """Copy downloaded files into requested paths without replacing existing files."""
+    for src_rel, dst_rel in (relocate_map or {}).items():
+        src = root / src_rel
+        dst = root / dst_rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.exists() and not dst.exists():
+            shutil.copy2(src, dst)
 
 
 def download_selected_files(
@@ -87,26 +109,11 @@ def download_selected_files(
     root.mkdir(parents=True, exist_ok=True)
 
     for subfolder, filename in files_to_get:
-        local_path = Path(
-            hf_hub_download(
-                repo_id=repo,
-                subfolder=subfolder,
-                filename=filename,
-                local_dir=str(root),
-            )
-        )
-
+        local_path = download_file(repo, root, subfolder, filename)
         if extract_zips and local_path.suffix == ".zip":
             _extract_zip(local_path, local_path.parent)
 
-    if relocate_map:
-        for src_rel, dst_rel in relocate_map.items():
-            src = root / src_rel
-            dst = root / dst_rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if src.exists() and not dst.exists():
-                shutil.copy2(src, dst)
-
+    relocate_downloads(root, relocate_map)
     return root
 
 
@@ -116,14 +123,7 @@ def download_unpack_data(filename, subfolder, save_to=".", repo_id=None):
         save_to = Path(save_to).resolve()
         save_to.mkdir(exist_ok=True)
 
-    # Download the file from the repository
-    file_path = hf_hub_download(
-        repo_id=repo,
-        filename=filename,
-        subfolder=subfolder,
-        local_dir=save_to,
-    )
-    file_path = Path(file_path)
+    file_path = download_file(repo, save_to, subfolder, filename)
 
     if file_path.suffix == ".zip":
         with zipfile.ZipFile(file_path, "r") as zip_ref:
@@ -160,14 +160,7 @@ def download_preset(
     root.mkdir(parents=True, exist_ok=True)
 
     # 1. Download and parse preset YAML
-    preset_path = Path(
-        hf_hub_download(
-            repo_id=repo,
-            filename=f"{preset_name}.yaml",
-            subfolder="presets",
-            local_dir=str(root),
-        )
-    )
+    preset_path = download_file(repo, root, "presets", f"{preset_name}.yaml")
     with open(preset_path, encoding="utf-8") as f:
         preset = yaml.safe_load(f)
 
@@ -179,15 +172,7 @@ def download_preset(
             repo_id=repo, filename=str(parts.with_suffix(".onnx"))
         ):
             parts = parts.with_suffix(".onnx")
-        local_path = Path(
-            hf_hub_download(
-                repo_id=repo,
-                filename=parts.name,
-                subfolder=str(parts.parent),
-                local_dir=str(root),
-            )
-        )
-        result[key] = local_path
+        result[key] = download_file(repo, root, str(parts.parent), parts.name)
 
     return result
 
@@ -206,16 +191,7 @@ def download_all_data(save_to="."):
     dir_path = snapshot_download(repo_id=LEGACY_REPO_ID, local_dir=save_to)
     dir_path = Path(dir_path).resolve()
     for zip_file in dir_path.rglob("*.zip"):
-        with zipfile.ZipFile(zip_file, "r") as zip_ref:
-            # Check each file in the zip
-            for file_name in zip_ref.namelist():
-                extracted_file_path = zip_file.parent / file_name
-
-                # Check if the extracted file already exists
-                if not extracted_file_path.exists():
-                    # Extract the file if it does not exist
-                    zip_ref.extract(file_name, zip_file.parent)
-                    print(f"Extracted {file_name} to {zip_file.parent}")
+        _extract_zip(zip_file, zip_file.parent, verbose=True)
 
 
 @functools.cache
@@ -275,6 +251,29 @@ def load_reaction_rules(
     return _load_rules_pickle(file)
 
 
+def rule_reactor(reaction, **kwargs):
+    return CanonicalRetroReactor(
+        patterns=tuple(reaction.reactants),
+        products=tuple(reaction.products),
+        **kwargs,
+    )
+
+
+def validate_rule_mapping(smarts, mode, file, row_num):
+    if mode == "off":
+        return
+    status = reaction_string_mapping_status(smarts)
+    rejected = status == "unmapped" or (
+        status == "partially_mapped" and mode == "reject_partial"
+    )
+    if rejected:
+        raise ValueError(
+            f"Rule at row {row_num} of {file!r} is {status}:\n"
+            f"  SMARTS: {smarts}\n"
+            "  set check_atom_mapping='off' to load it anyway."
+        )
+
+
 def _load_rules_tsv(
     file: str,
     reactor_kwargs: dict | None = None,
@@ -298,17 +297,7 @@ def _load_rules_tsv(
                 continue
             parts = line.split("\t")
             smarts_str = parts[0]
-            if check_atom_mapping != "off":
-                status = reaction_string_mapping_status(smarts_str)
-                if status == "unmapped" or (
-                    status == "partially_mapped"
-                    and check_atom_mapping == "reject_partial"
-                ):
-                    raise ValueError(
-                        f"Rule at row {row_num} of {file!r} is {status}:\n"
-                        f"  SMARTS: {smarts_str}\n"
-                        "  set check_atom_mapping='off' to load it anyway."
-                    )
+            validate_rule_mapping(smarts_str, check_atom_mapping, file, row_num)
             try:
                 reaction_rule = _parse_reaction_rule(smarts_str)
                 rule_kwargs = dict(reactor_kwargs)
@@ -318,13 +307,7 @@ def _load_rules_tsv(
                     # Chython collapses equivalent target-atom matches. Disable
                     # it when LHS symmetry changes the RHS rule patch.
                     rule_kwargs["automorphism_filter"] = False
-                reactors.append(
-                    CanonicalRetroReactor(
-                        patterns=tuple(reaction_rule.reactants),
-                        products=tuple(reaction_rule.products),
-                        **rule_kwargs,
-                    )
-                )
+                reactors.append(rule_reactor(reaction_rule, **rule_kwargs))
             except Exception as err:
                 raise ValueError(
                     f"Failed to load reaction rule at row {row_num} of "
@@ -332,6 +315,34 @@ def _load_rules_tsv(
                     f"  error: {type(err).__name__}: {err}"
                 ) from err
     return RuleLibrary(reactors, vocabulary_digest)
+
+
+def priority_rule_reactor(smarts):
+    if not smarts:
+        raise ValueError("Missing rule_smarts")
+    if reaction_string_mapping_status(smarts) == "unmapped":
+        raise ValueError("Rule is unmapped")
+    return rule_reactor(
+        _parse_reaction_rule(smarts),
+        delete_atoms=True,
+        automorphism_filter=False,
+    )
+
+
+def iter_priority_rules(rows, path):
+    """Read the selected column, retaining source row context on errors."""
+    header = next(rows, [])
+    if "rule_smarts" not in header:
+        raise ValueError(f"Missing rule_smarts column in {path}")
+    column = header.index("rule_smarts")
+    for number, row in enumerate(rows, 2):
+        if not row or row == [""]:
+            continue
+        smarts = row[column].strip() if column < len(row) else ""
+        try:
+            yield priority_rule_reactor(smarts)
+        except Exception as err:
+            raise ValueError(f"{path}, row {number}, {smarts!r}: {err}") from err
 
 
 def load_priority_rules(file: str | Path) -> dict[str, list[CanonicalRetroReactor]]:
@@ -349,37 +360,45 @@ def load_priority_rules(file: str | Path) -> dict[str, list[CanonicalRetroReacto
             else (line.rstrip("\r\n").split("\t") for line in stream)
         )
         try:
-            header = next(rows, [])
-            if "rule_smarts" not in header:
-                raise ValueError(f"Missing rule_smarts column in {path}")
-            column = header.index("rule_smarts")
-            for number, row in enumerate(rows, 2):
-                if not row or row == [""]:
-                    continue
-                smarts = row[column].strip() if column < len(row) else ""
-                try:
-                    if not smarts:
-                        raise ValueError("Missing rule_smarts")
-                    if reaction_string_mapping_status(smarts) == "unmapped":
-                        raise ValueError("Rule is unmapped")
-                    reaction = _parse_reaction_rule(smarts)
-                    rules.append(
-                        CanonicalRetroReactor(
-                            patterns=tuple(reaction.reactants),
-                            products=tuple(reaction.products),
-                            delete_atoms=True,
-                            automorphism_filter=False,
-                        )
-                    )
-                except Exception as err:
-                    raise ValueError(
-                        f"{path}, row {number}, {smarts!r}: {err}"
-                    ) from err
+            rules.extend(iter_priority_rules(rows, path))
         except csv.Error as err:
             raise ValueError(f"Invalid CSV in {path}: {err}") from err
     if not rules:
         raise ValueError(f"Priority rules file {path} is empty")
     return {"priority": rules}
+
+
+def split_rule_components(smarts_str):
+    """Validate the reaction arrow and separate component-local SMARTS."""
+    sides = smarts_str.split(">")
+    if len(sides) != 3:
+        raise ValueError("reaction SMARTS must contain exactly one reaction arrow")
+    reactants_str, reagents_str, products_str = sides
+    if reagents_str.strip():
+        raise ValueError("reaction SMARTS with reagents are not supported")
+    if not reactants_str.strip() or not products_str.strip():
+        raise ValueError("empty patterns or products")
+
+    return rule_components(reactants_str), rule_components(products_str)
+
+
+def rule_components(side):
+    """Split a side of the rule, retaining component-local CXSMARTS."""
+    return tuple(filter(None, map(str.strip, side.split("."))))
+
+
+def parse_global_rule(smarts_str, component_error):
+    """Fallback to side-global CXSMARTS when component parsing fails."""
+    reaction_rule = smarts_parser(smarts_str)
+    if not isinstance(reaction_rule, ReactionContainer):
+        raise ValueError(
+            "SMARTS did not parse as ReactionContainer"
+        ) from component_error
+    if reaction_rule.reagents:
+        raise ValueError(
+            "reaction SMARTS with reagents are not supported"
+        ) from component_error
+    return reaction_rule
 
 
 def _parse_reaction_rule(smarts_str: str) -> ReactionContainer:
@@ -390,21 +409,7 @@ def _parse_reaction_rule(smarts_str: str) -> ReactionContainer:
     extension. Prefer that interpretation. If it is invalid, fall back to
     whole-reaction parsing to retain compatibility with side-global CXSMARTS.
     """
-    sides = smarts_str.split(">")
-    if len(sides) != 3:
-        raise ValueError("reaction SMARTS must contain exactly one reaction arrow")
-    reactants_str, reagents_str, products_str = sides
-    if reagents_str.strip():
-        raise ValueError("reaction SMARTS with reagents are not supported")
-    if not reactants_str.strip() or not products_str.strip():
-        raise ValueError("empty patterns or products")
-
-    reactant_components = tuple(
-        component.strip() for component in reactants_str.split(".") if component.strip()
-    )
-    product_components = tuple(
-        component.strip() for component in products_str.split(".") if component.strip()
-    )
+    reactant_components, product_components = split_rule_components(smarts_str)
 
     try:
         reactants = tuple(map(smarts_parser, reactant_components))
@@ -412,23 +417,11 @@ def _parse_reaction_rule(smarts_str: str) -> ReactionContainer:
     except Exception as component_error:
         if "|" not in smarts_str:
             raise
-        reaction_rule = smarts_parser(smarts_str)
-        if not isinstance(reaction_rule, ReactionContainer):
-            raise ValueError(
-                "SMARTS did not parse as ReactionContainer"
-            ) from component_error
-        if reaction_rule.reagents:
-            raise ValueError(
-                "reaction SMARTS with reagents are not supported"
-            ) from component_error
-        _assign_unique_unmapped_atom_numbers(
-            reaction_rule, reactant_components, product_components
-        )
-        return reaction_rule
-
-    if not reactants or not products:
-        raise ValueError("empty patterns or products")
-    reaction_rule = ReactionContainer(reactants, products)
+        reaction_rule = parse_global_rule(smarts_str, component_error)
+    else:
+        if not reactants or not products:
+            raise ValueError("empty patterns or products")
+        reaction_rule = ReactionContainer(reactants, products)
     _assign_unique_unmapped_atom_numbers(
         reaction_rule, reactant_components, product_components
     )
@@ -444,23 +437,19 @@ def _assign_unique_unmapped_atom_numbers(
     queries = (*reaction_rule.reactants, *reaction_rule.products)
     component_texts = (*reactant_components, *product_components)
     component_maps = tuple(_component_atom_maps(text) for text in component_texts)
-    explicit_numbers = {
-        number for atom_maps in component_maps for number in atom_maps if number
-    }
-    next_number = max(explicit_numbers, default=0) + 1
-
+    explicit = filter(None, chain.from_iterable(component_maps))
+    fresh = count(max(explicit, default=0) + 1)
     for query, atom_maps in zip(queries, component_maps, strict=True):
-        atom_numbers = tuple(query.atoms_numbers)
-        remapping = {}
-        for atom_number, explicit_number in zip(atom_numbers, atom_maps, strict=True):
-            if explicit_number:
-                continue
-            if next_number > _MAX_REGULAR_ATOM_NUMBER:
-                raise ValueError("no regular atom numbers remain for unmapped atoms")
-            remapping[atom_number] = next_number
-            next_number += 1
-        if remapping:
-            query.remap(remapping)
+        remapping = {
+            n: next(fresh)
+            for n, explicit_number in zip(query.atoms_numbers, atom_maps, strict=True)
+            if not explicit_number
+        }
+        if not remapping:
+            continue
+        if max(remapping.values()) > _MAX_REGULAR_ATOM_NUMBER:
+            raise ValueError("no regular atom numbers remain for unmapped atoms")
+        query.remap(remapping)
 
 
 def _component_atom_maps(component: str) -> tuple[int | None, ...]:
@@ -505,27 +494,8 @@ def load_value_net(
     )
 
 
-def build_policy_from_config(
-    policy_config: "PolicyNetworkConfig",
-) -> "TemplateBasedPolicy":
-    """Build a template policy from a Torch checkpoint or ONNX policy export."""
-    if Path(policy_config.weights_path).suffix == ".onnx":
-        from synplan.mcts.policy.onnx import OnnxPolicy
-
-        policy = OnnxPolicy(
-            policy_config.weights_path,
-            top_rules=policy_config.top_rules,
-            rule_prob_threshold=policy_config.rule_prob_threshold,
-            priority_rules_fraction=policy_config.priority_rules_fraction,
-        )
-        if policy.policy_net.policy_type != policy_config.policy_type:
-            raise ValueError(
-                "ONNX policy type does not match the configured policy_type"
-            )
-        return policy
-
-    from synplan.mcts.policy import LinearPolicy, MHNReactPolicy
-
+def load_policy_checkpoint(weights_path):
+    """Keep PyTorch optional for installations that only load ONNX weights."""
     try:
         from synplan.ml.networks.checkpoint import load_policy_network_from_checkpoint
     except ModuleNotFoundError as error:
@@ -535,14 +505,31 @@ def build_policy_from_config(
             ) from error
         raise
 
-    policy_net = load_policy_network_from_checkpoint(
-        policy_config.weights_path, batch_size=1, dropout=0
-    )
+    return load_policy_network_from_checkpoint(weights_path, batch_size=1, dropout=0)
+
+
+def build_policy_from_config(
+    policy_config: "PolicyNetworkConfig",
+) -> "TemplateBasedPolicy":
+    """Build a template policy from a Torch checkpoint or ONNX policy export."""
     knobs = dict(
         top_rules=policy_config.top_rules,
         rule_prob_threshold=policy_config.rule_prob_threshold,
         priority_rules_fraction=policy_config.priority_rules_fraction,
     )
+    if Path(policy_config.weights_path).suffix == ".onnx":
+        from synplan.mcts.policy.onnx import OnnxPolicy
+
+        policy = OnnxPolicy(policy_config.weights_path, **knobs)
+        if policy.policy_net.policy_type != policy_config.policy_type:
+            raise ValueError(
+                "ONNX policy type does not match the configured policy_type"
+            )
+        return policy
+
+    from synplan.mcts.policy import LinearPolicy, MHNReactPolicy
+
+    policy_net = load_policy_checkpoint(policy_config.weights_path)
     if getattr(policy_net, "architecture", "linear") == "mhn_ranking":
         return MHNReactPolicy(policy_net, **knobs)
     return LinearPolicy(policy_net, **knobs)
@@ -587,6 +574,51 @@ def load_policy_function(
     raise ValueError("Must provide either policy_config or weights_path")
 
 
+def resolve_policy_head(config, weights_path, policy_type):
+    """Build one configured head of a combined policy."""
+    from synplan.ml.config import PolicyNetworkConfig
+
+    if isinstance(config, str):
+        weights_path = config
+    elif isinstance(config, dict):
+        config.setdefault("policy_type", policy_type)
+        return PolicyNetworkConfig.from_dict(config)
+    elif config is not None:
+        return config
+    if weights_path is None:
+        raise ValueError(
+            f"Must provide either {policy_type}_config or {policy_type}_weights_path"
+        )
+    return PolicyNetworkConfig(weights_path=weights_path, policy_type=policy_type)
+
+
+def build_policy_pair(filtering_config, ranking_config):
+    """Validate both head types before loading either network, then check rule counts."""
+    for config, policy_type in (
+        (filtering_config, "filtering"),
+        (ranking_config, "ranking"),
+    ):
+        if config.policy_type != policy_type:
+            raise ValueError(
+                f"{policy_type}_config must have policy_type='{policy_type}', got "
+                f"'{config.policy_type}'"
+            )
+
+    filtering_policy = build_policy_from_config(filtering_config)
+    ranking_policy = build_policy_from_config(ranking_config)
+    if filtering_policy.n_rules != ranking_policy.n_rules:
+        # the two heads' logits are added, so a shape mismatch would otherwise
+        # surface as a bare tensor-size error in the middle of a search
+        raise ValueError(
+            f"the filtering head knows {filtering_policy.n_rules} rules and the "
+            f"ranking head {ranking_policy.n_rules}; their logits are added, so "
+            "both must be trained on the same rule set. Use a preset that ships "
+            "a matched pair, such as synplanner-article."
+        )
+
+    return filtering_policy, ranking_policy
+
+
 def load_combined_policy_function(
     combined_config: Union["CombinedPolicyConfig", dict] = None,
     filtering_config: Union["PolicyNetworkConfig", dict, str] = None,
@@ -600,12 +632,9 @@ def load_combined_policy_function(
 ) -> "CompositePolicy":
     """Build a :class:`CompositePolicy` merging filtering and ranking policies.
 
-    Combines filtering and ranking policies by weighted addition of logits:
-        combined_logits = filtering_logits + ranking_weight * ranking_logits
-        combined_probs = softmax(combined_logits / temperature)
-
-    The filtering policy provides applicability scores (trained on multi-label applicability).
-    The ranking policy provides feasibility scores (trained on actual reactions).
+    The filtering head scores applicability and the ranking head scores
+    feasibility. Their logits are combined as described by :class:`CompositePolicy`.
+    A combined configuration takes precedence over individual head settings.
 
     :param combined_config: CombinedPolicyConfig or dict with all parameters.
     :param filtering_config: PolicyNetworkConfig or dict for filtering policy.
@@ -621,30 +650,15 @@ def load_combined_policy_function(
     :return: A :class:`CompositePolicy` ready for use in tree search.
 
     Examples:
-        >>> # Using CombinedPolicyConfig
-        >>> config = CombinedPolicyConfig(
-        ...     filtering_weights_path="filtering.ckpt",
-        ...     ranking_weights_path="ranking.ckpt",
-        ... )
         >>> combined = load_combined_policy_function(combined_config=config)
-        >>>
-        >>> # Using config objects
         >>> combined = load_combined_policy_function(
-        ...     filtering_config={"weights_path": "filtering.ckpt", "policy_type": "filtering"},
-        ...     ranking_config={"weights_path": "ranking.ckpt", "policy_type": "ranking"},
-        ... )
-        >>>
-        >>> # Using direct paths (simplest)
-        >>> combined = load_combined_policy_function(
-        ...     filtering_weights_path="filtering.ckpt",
+        ...     filtering_config={"weights_path": "filtering.ckpt"},
         ...     ranking_weights_path="ranking.ckpt",
         ... )
     """
     from synplan.mcts.config import CombinedPolicyConfig
     from synplan.mcts.policy import CompositePolicy
-    from synplan.ml.config import PolicyNetworkConfig
 
-    # Priority 1: Use CombinedPolicyConfig
     if combined_config is not None:
         if isinstance(combined_config, dict):
             combined_config = CombinedPolicyConfig.from_dict(combined_config)
@@ -654,72 +668,18 @@ def load_combined_policy_function(
         rule_prob_threshold = combined_config.rule_prob_threshold
         ranking_weight = combined_config.ranking_weight
         temperature = combined_config.temperature
-        filtering_config = PolicyNetworkConfig(
-            weights_path=filtering_weights_path, policy_type="filtering"
-        )
-        ranking_config = PolicyNetworkConfig(
-            weights_path=ranking_weights_path, policy_type="ranking"
-        )
-    else:
-        # Build filtering config
-        if filtering_config is not None:
-            if isinstance(filtering_config, str):
-                filtering_config = PolicyNetworkConfig(
-                    weights_path=filtering_config, policy_type="filtering"
-                )
-            elif isinstance(filtering_config, dict):
-                filtering_config.setdefault("policy_type", "filtering")
-                filtering_config = PolicyNetworkConfig.from_dict(filtering_config)
-        elif filtering_weights_path is not None:
-            filtering_config = PolicyNetworkConfig(
-                weights_path=filtering_weights_path, policy_type="filtering"
-            )
-        else:
-            raise ValueError(
-                "Must provide either filtering_config or filtering_weights_path"
-            )
+        filtering_config = ranking_config = None
 
-        # Build ranking config
-        if ranking_config is not None:
-            if isinstance(ranking_config, str):
-                ranking_config = PolicyNetworkConfig(
-                    weights_path=ranking_config, policy_type="ranking"
-                )
-            elif isinstance(ranking_config, dict):
-                ranking_config.setdefault("policy_type", "ranking")
-                ranking_config = PolicyNetworkConfig.from_dict(ranking_config)
-        elif ranking_weights_path is not None:
-            ranking_config = PolicyNetworkConfig(
-                weights_path=ranking_weights_path, policy_type="ranking"
-            )
-        else:
-            raise ValueError(
-                "Must provide either ranking_config or ranking_weights_path"
-            )
+    filtering_config = resolve_policy_head(
+        filtering_config, filtering_weights_path, "filtering"
+    )
+    ranking_config = resolve_policy_head(
+        ranking_config, ranking_weights_path, "ranking"
+    )
 
-    if filtering_config.policy_type != "filtering":
-        raise ValueError(
-            f"filtering_config must have policy_type='filtering', got "
-            f"'{filtering_config.policy_type}'"
-        )
-    if ranking_config.policy_type != "ranking":
-        raise ValueError(
-            f"ranking_config must have policy_type='ranking', got "
-            f"'{ranking_config.policy_type}'"
-        )
-
-    filtering_policy = build_policy_from_config(filtering_config)
-    ranking_policy = build_policy_from_config(ranking_config)
-    if filtering_policy.n_rules != ranking_policy.n_rules:
-        # the two heads' logits are added, so a shape mismatch would otherwise
-        # surface as a bare tensor-size error in the middle of a search
-        raise ValueError(
-            f"the filtering head knows {filtering_policy.n_rules} rules and the "
-            f"ranking head {ranking_policy.n_rules}; their logits are added, so "
-            "both must be trained on the same rule set. Use a preset that ships "
-            "a matched pair, such as synplanner-article."
-        )
-
+    filtering_policy, ranking_policy = build_policy_pair(
+        filtering_config, ranking_config
+    )
     return CompositePolicy(
         filtering_policy,
         ranking_policy,
@@ -798,24 +758,11 @@ def load_evaluation_function(eval_config) -> "EvaluationStrategy":
         >>> config = ValueNetworkEvaluationConfig(weights_path="path.ckpt")
         >>> evaluator = load_evaluation_function(config)
     """
-    from synplan.mcts.config import (
-        PolicyEvaluationConfig,
-        RandomEvaluationConfig,
-        RDKitEvaluationConfig,
-        RolloutEvaluationConfig,
-        ValueNetworkEvaluationConfig,
-    )
-    from synplan.mcts.evaluation import (
-        PolicyEvaluationStrategy,
-        RandomEvaluationStrategy,
-        RDKitEvaluationStrategy,
-        RolloutEvaluationStrategy,
-        ValueNetworkEvaluationStrategy,
-    )
+    from synplan.mcts import config, evaluation
 
     logger.debug(f"create_evaluator config_type={type(eval_config).__name__}")
-    if isinstance(eval_config, RolloutEvaluationConfig):
-        return RolloutEvaluationStrategy(
+    if isinstance(eval_config, config.RolloutEvaluationConfig):
+        return evaluation.RolloutEvaluationStrategy(
             policy_network=eval_config.policy_network,
             reaction_rules=eval_config.reaction_rules,
             building_blocks=eval_config.building_blocks,
@@ -826,23 +773,23 @@ def load_evaluation_function(eval_config) -> "EvaluationStrategy":
             max_reaction_outcomes=eval_config.max_reaction_outcomes,
         )
 
-    elif isinstance(eval_config, ValueNetworkEvaluationConfig):
-        return ValueNetworkEvaluationStrategy(
+    elif isinstance(eval_config, config.ValueNetworkEvaluationConfig):
+        return evaluation.ValueNetworkEvaluationStrategy(
             weights_path=eval_config.weights_path,
             normalize=eval_config.normalize,
         )
 
-    elif isinstance(eval_config, RDKitEvaluationConfig):
-        return RDKitEvaluationStrategy(
+    elif isinstance(eval_config, config.RDKitEvaluationConfig):
+        return evaluation.RDKitEvaluationStrategy(
             score_function=eval_config.score_function,
             normalize=eval_config.normalize,
         )
 
-    elif isinstance(eval_config, PolicyEvaluationConfig):
-        return PolicyEvaluationStrategy(normalize=eval_config.normalize)
+    elif isinstance(eval_config, config.PolicyEvaluationConfig):
+        return evaluation.PolicyEvaluationStrategy(normalize=eval_config.normalize)
 
-    elif isinstance(eval_config, RandomEvaluationConfig):
-        return RandomEvaluationStrategy(normalize=eval_config.normalize)
+    elif isinstance(eval_config, config.RandomEvaluationConfig):
+        return evaluation.RandomEvaluationStrategy(normalize=eval_config.normalize)
 
     else:
         raise ValueError(
