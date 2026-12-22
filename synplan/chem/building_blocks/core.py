@@ -17,64 +17,95 @@ _OFFERS = {"vendors", "sources"}
 _FIELDS = _REQUIRED | _OFFERS | {"stereo_type"}
 
 
+def parse_price(raw: str, label: str) -> float:
+    """Source and TSV prices may be zero, meaning no quoted price."""
+    try:
+        price = float(raw)
+    except ValueError as error:
+        raise ValueError(f"{label} is not numeric") from error
+    if not 0 <= price < math.inf:
+        raise ValueError(f"{label} must be finite and non-negative")
+    return price
+
+
 def add_vendor_price(offers: list[dict], vendor: str, price: float) -> None:
-    """Keep a supplier's richer source declaration over an identical summary."""
-    if not any(
-        s.get("vendor") == vendor and float(s.get("ppg") or 0) == price for s in offers
-    ):
-        offers.append({"vendor": vendor, "ppg": str(price)})
+    """Keep the original supplier ID and price spelling on an exact match."""
+    prices = (
+        float(offer.get("ppg") or 0)
+        for offer in offers
+        if offer.get("vendor") == vendor
+    )
+    if price in prices:
+        return
+    offers.append({"vendor": vendor, "ppg": str(price)})
 
 
-def _source_offers(sources, location: str) -> list[dict]:
+def nonempty_text(value) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def validate_vendor_source(source, location):
+    error = f"{location}: each source needs vendor and id strings or a price"
+    if not isinstance(source, dict) or not source.get("vendor"):
+        raise ValueError(error)
+    if not all(isinstance(item, str) for item in (*source, *source.values())):
+        raise ValueError(error)
+    if not (source.get("id") or source.get("ppg")):
+        raise ValueError(error)
+
+
+def source_offer(source, location):
+    validate_vendor_source(source, location)
+    offer = {
+        k: v
+        for k, v in source.items()
+        if k not in {"smiles", "url", "lead_time", "availability"}
+    }
+    if offer.get("ppg") and not parse_price(offer["ppg"], f"{location}: source price"):
+        del offer["ppg"]
+        if not offer.get("id"):
+            return None
+    return offer
+
+
+def legacy_price(vendor, raw, location):
+    if not nonempty_text(vendor):
+        raise ValueError(f"{location}: vendor names must be non-empty strings")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal)):
+        raise ValueError(f"{location}: {vendor} price must be numeric")
+    price = float(raw)
+    if not 0 < price < math.inf:
+        raise ValueError(f"{location}: {vendor} price must be finite and positive")
+    return price
+
+
+def record_offers(record, location):
+    sources = record.get("sources", [])
     if not isinstance(sources, list):
         raise ValueError(f"{location}: sources must be a list")
-    offers = []
-    for source in sources:
-        if (
-            not isinstance(source, dict)
-            or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in source.items()
-            )
-            or not source.get("vendor")
-            or not (source.get("id") or source.get("ppg"))
-        ):
-            raise ValueError(
-                f"{location}: each source needs vendor and id strings or a price"
-            )
-        offer = {
-            k: v
-            for k, v in source.items()
-            if k not in {"smiles", "url", "lead_time", "availability"}
-        }
-        if offer.get("ppg"):
-            price = float(offer["ppg"])
-            if not math.isfinite(price) or price < 0:
-                raise ValueError(
-                    f"{location}: source price must be finite and non-negative"
-                )
-            if price == 0:
-                offer.pop("ppg")
-                if not offer.get("id"):
-                    continue
-        offers.append(offer)
-    return offers
-
-
-def _legacy_prices(vendors, location: str):
-    """Unlike an unpriced source, a legacy entry must carry a positive price."""
+    offers = [offer for source in sources if (offer := source_offer(source, location))]
+    vendors = record.get("vendors", {})
     if not isinstance(vendors, dict):
         raise ValueError(f"{location}: vendors must be a JSON object")
-    for vendor, raw_price in vendors.items():
-        if not isinstance(vendor, str) or not vendor:
-            raise ValueError(f"{location}: vendor names must be non-empty strings")
-        if isinstance(raw_price, bool) or not isinstance(
-            raw_price, (int, float, Decimal)
-        ):
-            raise ValueError(f"{location}: {vendor} price must be numeric")
-        price = float(raw_price)
-        if not math.isfinite(price) or price <= 0:
-            raise ValueError(f"{location}: {vendor} price must be finite and positive")
-        yield vendor, price
+    for vendor, raw in vendors.items():
+        add_vendor_price(offers, vendor, legacy_price(vendor, raw, location))
+    return tuple(map(frozendict, offers))
+
+
+def validate_stock_record(record, location):
+    if not isinstance(record, dict):
+        raise ValueError(f"{location}: record must be a JSON object")
+    fields = record.keys()
+    if not _REQUIRED <= fields <= _FIELDS or not _OFFERS & fields:
+        raise ValueError(
+            f"{location}: expected smiles, has_stereo, and vendors or sources fields"
+        )
+    if not nonempty_text(record["smiles"]):
+        raise ValueError(f"{location}: smiles must be a non-empty string")
+    if not isinstance(record["has_stereo"], bool):
+        raise ValueError(f"{location}: has_stereo must be boolean")
+    if record.get("stereo_type", "") not in STEREO_TYPES:
+        raise ValueError(f"{location}: invalid stereo_type")
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,30 +126,13 @@ class BuildingBlock:
         ):
             raise ValueError(f"{context}: invalid Standard InChIKey {key!r}")
         location = f"{context}:{key}"
-        if not isinstance(record, dict):
-            raise ValueError(f"{location}: record must be a JSON object")
-        fields = record.keys()
-        if not _REQUIRED <= fields <= _FIELDS or not _OFFERS & fields:
-            raise ValueError(
-                f"{location}: expected smiles, has_stereo, and vendors or sources fields"
-            )
-        smiles = record["smiles"]
-        if not isinstance(smiles, str) or not smiles:
-            raise ValueError(f"{location}: smiles must be a non-empty string")
-        if not isinstance(record["has_stereo"], bool):
-            raise ValueError(f"{location}: has_stereo must be boolean")
-        stereo_type = record.get("stereo_type", "")
-        if stereo_type not in STEREO_TYPES:
-            raise ValueError(f"{location}: invalid stereo_type")
-        offers = _source_offers(record.get("sources", []), location)
-        for vendor, price in _legacy_prices(record.get("vendors", {}), location):
-            add_vendor_price(offers, vendor, price)
+        validate_stock_record(record, location)
         return cls(
-            smiles=smiles,
+            smiles=record["smiles"],
             inchikey=key,
             has_stereo=record["has_stereo"],
-            sources=tuple(frozendict(offer) for offer in offers),
-            stereo_type=stereo_type,
+            sources=record_offers(record, location),
+            stereo_type=record.get("stereo_type", ""),
         )
 
     @property

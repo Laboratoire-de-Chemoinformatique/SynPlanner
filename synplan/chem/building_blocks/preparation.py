@@ -10,7 +10,6 @@ import csv
 import functools
 import gzip
 import json
-import math
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -24,9 +23,13 @@ from synplan.chem.utils import safe_canonicalization
 from synplan.utils.files import open_text
 from synplan.utils.parallel import chunked, process_pool_map_stream
 
-from .core import STEREO_TYPES, BuildingBlock, add_vendor_price
+from .core import STEREO_TYPES, BuildingBlock, add_vendor_price, parse_price
 
 _LEGACY_CX_R = re.compile(r"(?:\||,)r(?=[:,|])")
+
+
+def is_prepared_catalogue(path: Path) -> bool:
+    return path.name.lower().endswith((".json", ".json.gz"))
 
 
 def iter_prepared_catalogue(path: Path) -> Iterator[BuildingBlock]:
@@ -57,6 +60,31 @@ def is_vendor_tsv(path: Path) -> bool:
     return "sources" in columns or bool(_price_columns(columns))
 
 
+def map_batches(batches, worker, num_workers, *, ordered=False):
+    """Keep vendor rows in file order. Plain stock is an unordered set."""
+    if num_workers < 1:
+        raise ValueError("num_workers must be >= 1")
+    if num_workers == 1:
+        return map(worker, batches)
+    options = {"ordered": True, "timeout": 0} if ordered else {}
+    return process_pool_map_stream(batches, worker, max_workers=num_workers, **options)
+
+
+def vendor_worker(source, columns):
+    header = columns or ()
+    smiles_columns = [name for name in header if name.casefold() == "smiles"]
+    price_columns = _price_columns(header)
+    if len(smiles_columns) != 1:
+        raise ValueError(f"{source}: expected exactly one SMILES column")
+    if not price_columns and "sources" not in header:
+        raise ValueError(f"{source}: expected at least one *_ppg vendor column")
+    return functools.partial(
+        _prepare_catalogue_batch,
+        smiles_column=smiles_columns[0],
+        price_columns=price_columns,
+    )
+
+
 def prepare_catalogue_batches(source: Path, num_workers: int):
     """Emit materials and rejects in source order, including across workers."""
     try:
@@ -66,25 +94,9 @@ def prepare_catalogue_batches(source: Path, num_workers: int):
 
     with stream:
         reader = csv.DictReader(stream, delimiter="\t")
-        header = tuple(reader.fieldnames or ())
-        smiles_columns = [name for name in header if name.casefold() == "smiles"]
-        price_columns = _price_columns(header)
-        if len(smiles_columns) != 1:
-            raise ValueError(f"{source}: expected exactly one SMILES column")
-        if not price_columns and "sources" not in header:
-            raise ValueError(f"{source}: expected at least one *_ppg vendor column")
-        worker = functools.partial(
-            _prepare_catalogue_batch,
-            smiles_column=smiles_columns[0],
-            price_columns=price_columns,
-        )
+        worker = vendor_worker(source, reader.fieldnames)
         batches = chunked(enumerate(reader, start=2), 1000)
-        if num_workers == 1:
-            yield from map(worker, batches)
-        else:
-            yield from process_pool_map_stream(
-                batches, worker, max_workers=num_workers, ordered=True, timeout=0
-            )
+        yield from map_batches(batches, worker, num_workers, ordered=True)
 
 
 def _prepare_catalogue_batch(rows, *, smiles_column, price_columns):
@@ -103,42 +115,43 @@ def _vendor_offers(row, price_columns):
         raw_price = row[column].strip()
         if not raw_price:
             continue
-        try:
-            price = float(raw_price)
-        except ValueError as error:
-            raise ValueError(f"{column}: price {raw_price!r} is not numeric") from error
-        if not math.isfinite(price) or price < 0.0:
-            raise ValueError(
-                f"{column}: price {raw_price!r} must be finite and non-negative"
-            )
+        price = parse_price(raw_price, f"{column}: price {raw_price!r}")
         if price > 0.0:
             add_vendor_price(sources, column[: -len("_ppg")], price)
     return sources
 
 
+def read_stock_molecule(text: str) -> MoleculeContainer:
+    molecule = smiles(text, strict_stereo=True)
+    if not isinstance(molecule, MoleculeContainer):
+        raise ValueError("SMILES does not describe one molecule")
+    return molecule
+
+
+def stock_stereo_type(raw_smiles, stereo_type, sources):
+    # The pinned reader ignores legacy CX r. Never promote it to absolute stock.
+    if not _LEGACY_CX_R.search(raw_smiles):
+        return stereo_type.removesuffix(" (not confirmed)")
+    if not sources:
+        raise ValueError("CX r requires source metadata for unassessed stock")
+    return "unknown"
+
+
 def _prepare_row(row, line_number, smiles_column, price_columns) -> BuildingBlock:
-    if None in row or any(value is None for value in row.values()):
+    if None in row or None in row.values():
         raise ValueError("row does not match the header column count")
     raw_smiles = row[smiles_column].strip()
     if not raw_smiles:
         raise ValueError("SMILES is empty")
     sources = _vendor_offers(row, price_columns)
-    molecule = smiles(raw_smiles, strict_stereo=True)
-    if not isinstance(molecule, MoleculeContainer):
-        raise ValueError("SMILES does not describe one molecule")
-    molecule = safe_canonicalization(molecule, clean_stereo=False)
+    molecule = safe_canonicalization(
+        read_stock_molecule(raw_smiles), clean_stereo=False
+    )
     smiles_text = str(molecule)
     key = inchi_key(molecule)
-    restored = smiles(smiles_text, strict_stereo=True)
-    if inchi_key(restored) != key:
+    if inchi_key(read_stock_molecule(smiles_text)) != key:
         raise ValueError("prepared SMILES changes identity when read back")
-    stereo_type = (row.get("stereo_type") or "").removesuffix(" (not confirmed)")
-    # The pinned reader ignores the legacy molecule-level CX r flag.
-    # Keep its supplier ID, but never promote it to absolute stock.
-    if _LEGACY_CX_R.search(raw_smiles):
-        if not sources:
-            raise ValueError("CX r requires source metadata for unassessed stock")
-        stereo_type = "unknown"
+    stereo_type = stock_stereo_type(raw_smiles, row.get("stereo_type", ""), sources)
     return BuildingBlock.from_record(
         key,
         {
@@ -151,14 +164,35 @@ def _prepare_row(row, line_number, smiles_column, price_columns) -> BuildingBloc
     )
 
 
-def mcule_to_cxsmiles(smiles_text: str, stereo_type: str) -> tuple[str, str]:
-    """Return canonical CXSMILES and the Mcule material declaration; retain both.
+def check_mcule_groups(molecule, centres, kind, group):
+    conflict = "Existing CX groups conflict with the Mcule material declaration"
+    if kind == "absolute":
+        raise ValueError(conflict)
+    if group is None:
+        return
+    groups = {molecule.atom(n).extended_stereo for n in centres}
+    if len(groups) != 1 or None in groups:
+        raise ValueError(conflict)
+    (group_id,) = groups
+    if (group_id < 0) != (group == "o"):
+        raise ValueError(conflict)
 
-    REL/RAC link all depicted tetrahedral centres in one OR/AND group. E/Z stays
-    unchanged. UNK is not an OR group, and RAC's 1:1 ratio requires the declaration.
-    Plain SMILES cannot recover the distinction between wavy and unmarked centres
-    in a source drawing; unassigned centres are never assigned here.
-    """
+
+def grouped_smiles(molecule, centres, group):
+    text = str(molecule)
+    if not centres <= molecule.stereogenic_tetrahedrons.keys():
+        raise ValueError("Mcule REL/RAC conversion supports tetrahedral centres only")
+    indices = ",".join(
+        str(i) for i, n in enumerate(molecule.smiles_atoms_order) if n in centres
+    )
+    annotation = f"{group}1:{indices}"
+    text = (
+        f"{text[:-1]},{annotation}|" if text.endswith("|") else f"{text} |{annotation}|"
+    )
+    return str(read_stock_molecule(text))
+
+
+def mcule_kind(stereo_type):
     kind = stereo_type.strip().lower().removesuffix(" (not confirmed)")
     kind = {
         "abs": "absolute",
@@ -168,47 +202,31 @@ def mcule_to_cxsmiles(smiles_text: str, stereo_type: str) -> tuple[str, str]:
     }.get(kind, kind)
     if kind not in STEREO_TYPES:
         raise ValueError(f"Unknown Mcule stereo type: {stereo_type!r}")
+    return kind
+
+
+def mcule_to_cxsmiles(smiles_text: str, stereo_type: str) -> tuple[str, str]:
+    """Return canonical CXSMILES and the Mcule material declaration; retain both.
+
+    REL/RAC link all depicted tetrahedral centres in one OR/AND group. E/Z stays
+    unchanged. UNK is not an OR group, and RAC's 1:1 ratio requires the declaration.
+    Plain SMILES cannot recover the distinction between wavy and unmarked centres
+    in a source drawing; unassigned centres are never assigned here.
+    """
+    kind = mcule_kind(stereo_type)
     if _LEGACY_CX_R.search(smiles_text):
         raise ValueError(
             "Legacy CX r needs separate assessment; it is not a Mcule stereo type"
         )
-    molecule = smiles(smiles_text, strict_stereo=True)
-    if not isinstance(molecule, MoleculeContainer):
-        raise ValueError("Mcule SMILES must describe a molecule")
+    molecule = read_stock_molecule(smiles_text)
     if not kind and has_stereo(molecule):
         kind = (
             "unknown"  # Missing export metadata is not confirmation of absolute stock.
         )
-    text = str(molecule)
     group = {"relative": "o", "racemic": "&"}.get(kind)
     centres = {n for n, atom in molecule.atoms() if atom.stereo is not None}
     if has_stereo_groups(molecule):
-        groups = {molecule.atom(n).extended_stereo for n in centres}
-        if kind == "absolute" or (
-            group
-            and (
-                None in groups
-                or len(groups) != 1
-                or (next(iter(groups)) < 0) != (group == "o")
-            )
-        ):
-            raise ValueError(
-                "Existing CX groups conflict with the Mcule material declaration"
-            )
-        return text, kind
-    if group and centres:
-        if not centres <= molecule.stereogenic_tetrahedrons.keys():
-            raise ValueError(
-                "Mcule REL/RAC conversion supports tetrahedral centres only"
-            )
-        indices = ",".join(
-            str(i) for i, n in enumerate(molecule.smiles_atoms_order) if n in centres
-        )
-        annotation = f"{group}1:{indices}"
-        text = (
-            f"{text[:-1]},{annotation}|"
-            if text.endswith("|")
-            else f"{text} |{annotation}|"
-        )
-        text = str(smiles(text, strict_stereo=True))
-    return text, kind
+        check_mcule_groups(molecule, centres, kind, group)
+    elif group and centres:
+        return grouped_smiles(molecule, centres, group), kind
+    return str(molecule), kind

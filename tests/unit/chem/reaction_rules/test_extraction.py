@@ -196,6 +196,11 @@ def test_process_extraction_result_uses_worker_serialized_rule(monkeypatch):
     assert cgr_to_rule["stable-cgr"].rule_smarts == "[C:1]>>[O:1]"
 
 
+def _tsv_columns(contents, *columns):
+    rows = (line.split("\t") for line in contents.splitlines()[1:])
+    return [tuple(row[i] for i in columns) for row in rows]
+
+
 def test_ordered_batches_preserve_sources_across_all_outputs(tmp_path, capsys):
     oxidation = "[CH3:1][CH2:2][OH:3]>>[CH3:1][CH:2]=[O:3]"
     thiol = oxidation.replace("O", "S")
@@ -239,16 +244,15 @@ def test_ordered_batches_preserve_sources_across_all_outputs(tmp_path, capsys):
         "processed 7, extracted 2 rules from 4 reactions (57.1%), failed 1" in summary
     )
     assert json.loads(files["rules.manifest.json"])["rule_count"] == 2
-    assert [line.split("\t")[2] for line in files["rules.tsv"].splitlines()[1:]] == [
-        "0,4",
-        "1,6",
+    assert _tsv_columns(files["rules.tsv"], 2) == [("0,4",), ("1,6",)]
+    assert _tsv_columns(files["rules_policy_data.tsv"], 1) == [
+        ("0",),
+        ("1",),
+        ("0",),
+        ("1",),
     ]
-    assert [
-        line.split("\t")[1] for line in files["rules_policy_data.tsv"].splitlines()[1:]
-    ] == ["0", "1", "0", "1"]
     assert "not_a_reaction>>>bad\tref2\t" in files["rules.errors.tsv"]
-    audit = [line.split("\t") for line in files["rules.audit.tsv"].splitlines()[1:]]
-    assert [(row[0], row[2], row[4]) for row in audit] == [
+    assert _tsv_columns(files["rules.audit.tsv"], 0, 2, 4) == [
         ("2", "ref2", "ValueError"),
         ("3", "ref3", "BelowMinPopularity"),
         ("5", "ref5", "SkippedMultiProduct"),

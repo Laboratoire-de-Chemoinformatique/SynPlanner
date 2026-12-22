@@ -180,6 +180,32 @@ def stereo_free_rule(rule):
     return rule
 
 
+def remap_product_atoms(
+    parent: MoleculeContainer, product: MoleculeContainer, last_atom_id: int
+) -> None:
+    """Move atoms added by a local patch past IDs used elsewhere on the route."""
+    added = set(product).difference(parent)
+    if added and min(added) <= last_atom_id:
+        product.remap({n: last_atom_id + i for i, n in enumerate(sorted(added), 1)})
+
+
+def prepare_products(
+    parent, products, *, keep_stereo=True, last_atom_id=None
+) -> list[MoleculeContainer]:
+    """Copy rule products for independent edits and stereo inheritance.
+
+    Supply the route's last atom ID only for a grouped opening, which yields
+    a single locally numbered product.
+    """
+    copies = [m.copy() for m in products]
+    if last_atom_id is not None:
+        remap_product_atoms(parent, copies[0], last_atom_id)
+    if not keep_stereo:
+        for molecule in copies:
+            molecule.clean_stereo()
+    return copies
+
+
 def apply_reaction_rule(
     molecule: MoleculeContainer,
     reaction_rule: "CanonicalRetroReactor",
@@ -394,6 +420,41 @@ def apply_reaction_rule(
             break
 
 
+def valid_product(product: MoleculeContainer, *, skip_invalid_rings=False) -> bool:
+    """Check valence on a copy. Extraction may skip a non-kekulizable product."""
+    tmp = product.copy()
+    try:
+        tmp.remove_coordinate_bonds(keep_to_terminal=False)
+        tmp.kekule()
+        return not tmp.check_valence()
+    except InvalidAromaticRing:
+        if skip_invalid_rings:
+            return False
+        raise
+
+
+def is_priority_reaction(reaction: ReactionContainer) -> bool:
+    """Identify a coupling of large fragments or a ring opening."""
+    if len(reaction.products) > 1:
+        sizes = [len(mol) for mol in reaction.products]
+        return min(sizes) > 6 and sum(sizes) - len(reaction.reactants[0]) < 6
+    return sum(len(mol.sssr) for mol in reaction.products) < sum(
+        len(mol.sssr) for mol in reaction.reactants
+    )
+
+
+def rule_applicability(rule, molecule) -> tuple[bool, bool]:
+    """Preserve valid product prefixes and reject a rule on an aromaticity error."""
+    applied = priority = False
+    for reaction in rule([molecule]):
+        for product in reaction.products:
+            if not valid_product(product):
+                break
+            applied = True
+            priority |= is_priority_reaction(reaction)
+    return applied, priority
+
+
 def reaction_rules_appliance(
     molecule: MoleculeContainer, reaction_rules: list[CanonicalRetroReactor]
 ) -> tuple[list[int], list[int]]:
@@ -409,44 +470,15 @@ def reaction_rules_appliance(
 
     applied_rules, priority_rules = [], []
     for i, rule in enumerate(reaction_rules):
-        rule_applied = False
-        rule_prioritized = False
-
         try:
-            for reaction in rule([molecule]):
-                for prod in reaction.products:
-                    tmp_prod = prod.copy()
-                    tmp_prod.remove_coordinate_bonds(keep_to_terminal=False)
-                    tmp_prod.kekule()
-                    if tmp_prod.check_valence():
-                        break
-                    rule_applied = True
-
-                    # check priority rules
-                    if len(reaction.products) > 1:
-                        # check coupling retro manual
-                        if all(len(mol) > 6 for mol in reaction.products):
-                            if (
-                                sum(len(mol) for mol in reaction.products)
-                                - len(reaction.reactants[0])
-                                < 6
-                            ):
-                                rule_prioritized = True
-                    else:
-                        # check cyclization retro manual
-                        if sum(len(mol.sssr) for mol in reaction.products) < sum(
-                            len(mol.sssr) for mol in reaction.reactants
-                        ):
-                            rule_prioritized = True
-            #
-            if rule_applied:
-                applied_rules.append(i)
-                #
-                if rule_prioritized:
-                    priority_rules.append(i)
-        except Exception as e:
-            logger.debug(e)
+            applied, priority = rule_applicability(rule, molecule)
+        except Exception as error:
+            logger.debug(error)
             continue
+        if applied:
+            applied_rules.append(i)
+        if priority:
+            priority_rules.append(i)
 
     return applied_rules, priority_rules
 

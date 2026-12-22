@@ -16,13 +16,13 @@ from chython.periodictable import QueryElement
 from tqdm.auto import tqdm
 
 from synplan.chem.mapping import MappingBudgetExceeded
-from synplan.chem.reaction import CanonicalRetroReactor
 from synplan.chem.reaction.curation.reaction_result import (
     ErrorEntry,
     ExtractedRuleRecord,
     ExtractionBatchResult,
 )
 from synplan.chem.reaction.curation.standardizing import RemoveReagentsStandardizer
+from synplan.chem.reaction.reactor import CanonicalRetroReactor, valid_product
 from synplan.chem.reaction.rules import output as _results
 from synplan.chem.reaction.rules.config import RuleExtractionConfig
 from synplan.chem.reaction.rules.symmetry import needs_decollapsed_matches
@@ -58,27 +58,9 @@ def molecule_substructure_as_query(mol, atoms) -> QueryContainer:
     atoms = set(atoms)
     q = QueryContainer(smarts="")
     for n in mol:
-        if n not in atoms:
-            continue
-        atom = mol.atom(n)
-        xy = atom.xy if hasattr(atom, "xy") else None
-        if isinstance(atom, QueryElement):
-            q.add_atom(atom.copy(full=True), n, xy=xy)
-        else:
-            query_atom = QueryElement.from_atom(
-                atom,
-                neighbors=True,
-                hydrogens=True,
-                ring_sizes=True,
-            )
-            # Chython's molecular ring_sizes is a set; the Python query
-            # predicate expects the query's tuple representation.
-            query_atom._ring_sizes = tuple(sorted(atom.ring_sizes))
-            # Stamp `(4,)` only for aromatic atoms (SMARTS writer emits `[c]`);
-            # leave `_hybridization=()` otherwise to stay lenient on non-aromatic targets.
-            if atom.hybridization == 4:
-                query_atom._hybridization = (4,)
-            q.add_atom(query_atom, n, xy=xy)
+        if n in atoms:
+            atom = mol.atom(n)
+            q.add_atom(make_query_atom(atom), n, xy=getattr(atom, "xy", None))
     for n, m, bond in mol.bonds():
         if n in atoms and m in atoms:
             if isinstance(bond, QueryBond):
@@ -86,39 +68,62 @@ def molecule_substructure_as_query(mol, atoms) -> QueryContainer:
             elif isinstance(bond, Bond):
                 q.add_bond(n, m, QueryBond.from_bond(bond))
     if isinstance(mol, MoleculeContainer):
-        if has_stereo_groups(mol):
-            raise ValueError(
-                "enhanced stereo groups cannot be silently converted to absolute query constraints"
-            )
-        for req in stereo_requirements(mol):
-            if not set(req.atoms).intersection(atoms):
-                continue
-            references = set(req.atoms)
-            for n in req.atoms:
-                references.update(mol.neighbor_numbers(n))
-            if not references <= atoms:
-                raise ValueError(
-                    f"incomplete {req.kind} reference environment in query at {req.atoms}"
-                )
-            if req.kind == "tetrahedron":
-                q.atom(req.atoms[0]).stereo = mol._translate_tetrahedron_sign(
-                    req.atoms[0], tuple(q.neighbor_numbers(req.atoms[0]))
-                )
-            elif req.kind == "allene":
-                center, left, right = req.atoms
-                env = (
-                    next(n for n in q.neighbor_numbers(left) if n != center),
-                    next(n for n in q.neighbor_numbers(right) if n != center),
-                )
-                q.atom(center).stereo = mol._translate_allene_sign(center, *env)
-            else:
-                n, m = req.atoms
-                env = (
-                    next(k for k in q.neighbor_numbers(n) if k != m),
-                    next(k for k in q.neighbor_numbers(m) if k != n),
-                )
-                q.bond(n, m).stereo = mol._translate_cis_trans_sign(n, m, *env)
+        copy_query_stereo(mol, q, atoms)
     return q
+
+
+def make_query_atom(atom):
+    if isinstance(atom, QueryElement):
+        return atom.copy(full=True)
+    query_atom = QueryElement.from_atom(
+        atom, neighbors=True, hydrogens=True, ring_sizes=True
+    )
+    # Chython's molecular ring_sizes is a set; query predicates expect a tuple.
+    query_atom._ring_sizes = tuple(sorted(atom.ring_sizes))
+    if atom.hybridization == 4:
+        query_atom._hybridization = (4,)
+    return query_atom
+
+
+def stereo_reference_atoms(mol, req):
+    return set(req.atoms).union(*(mol.neighbor_numbers(n) for n in req.atoms))
+
+
+def copy_query_stereo(mol, q, atoms):
+    if has_stereo_groups(mol):
+        raise ValueError(
+            "enhanced stereo groups cannot be silently converted to absolute query constraints"
+        )
+    for req in stereo_requirements(mol):
+        if not atoms.intersection(req.atoms):
+            continue
+        if not stereo_reference_atoms(mol, req) <= atoms:
+            raise ValueError(
+                f"incomplete {req.kind} reference environment in query at {req.atoms}"
+            )
+        copy_stereo_requirement(mol, q, req)
+
+
+def copy_stereo_requirement(mol, q, req):
+    if req.kind == "tetrahedron":
+        n = req.atoms[0]
+        q.atom(n).stereo = mol._translate_tetrahedron_sign(
+            n, tuple(q.neighbor_numbers(n))
+        )
+    elif req.kind == "allene":
+        center, left, right = req.atoms
+        env = (
+            next(n for n in q.neighbor_numbers(left) if n != center),
+            next(n for n in q.neighbor_numbers(right) if n != center),
+        )
+        q.atom(center).stereo = mol._translate_allene_sign(center, *env)
+    else:
+        n, m = req.atoms
+        env = (
+            next(k for k in q.neighbor_numbers(n) if k != m),
+            next(k for k in q.neighbor_numbers(m) if k != n),
+        )
+        q.bond(n, m).stereo = mol._translate_cis_trans_sign(n, m, *env)
 
 
 def add_environment_atoms(
@@ -170,13 +175,15 @@ def add_functional_groups(
     """
 
     rule_atoms = center_atoms.copy()
-    for molecule in reaction.molecules():
-        for func_group in func_groups_list:
-            for mapping in func_group.get_mapping(molecule):
-                func_group.remap(mapping)
-                if set(func_group.atoms_numbers) & center_atoms:
-                    rule_atoms |= set(func_group.atoms_numbers)
-                func_group.remap({v: k for k, v in mapping.items()})
+    matches = (
+        set(mapping.values())
+        for molecule in reaction.molecules()
+        for func_group in func_groups_list
+        for mapping in func_group.get_mapping(molecule)
+    )
+    for atoms in matches:
+        if atoms & center_atoms:
+            rule_atoms.update(atoms)
     return rule_atoms
 
 
@@ -231,23 +238,13 @@ def add_leaving_incoming_groups(
     reactant_atoms = {atom for reactant in reaction.reactants for atom in reactant}
     product_atoms = {atom for product in reaction.products for atom in product}
 
-    # identify leaving groups (reactant atoms not in products)
-    if keep_leaving_groups:
-        leaving_atoms = reactant_atoms - product_atoms
-        new_leaving_atoms = leaving_atoms - rule_atoms
-        # include leaving atoms in the rule atoms
-        rule_atoms |= leaving_atoms
-        # add leaving atoms to metadata
-        meta_debug["leaving"] |= new_leaving_atoms
-
-    # identify incoming groups (product atoms not in reactants)
-    if keep_incoming_groups:
-        incoming_atoms = product_atoms - reactant_atoms
-        new_incoming_atoms = incoming_atoms - rule_atoms
-        # Include incoming atoms in the rule atoms
-        rule_atoms |= incoming_atoms
-        # Add incoming atoms to metadata
-        meta_debug["incoming"] |= new_incoming_atoms
+    for keep, kind, atoms in (
+        (keep_leaving_groups, "leaving", reactant_atoms - product_atoms),
+        (keep_incoming_groups, "incoming", product_atoms - reactant_atoms),
+    ):
+        if keep:
+            meta_debug[kind] = atoms - rule_atoms
+            rule_atoms.update(atoms)
 
     return rule_atoms, meta_debug
 
@@ -279,25 +276,19 @@ def clean_molecules(
     cleaned = []
     for rule_mol in rule_molecules:
         rule_atoms = set(rule_mol.atoms_numbers)
-        for rxn_mol in reaction_molecules:
-            rxn_atoms = set(rxn_mol.atoms_numbers)
-            if rule_atoms <= rxn_atoms:
-                q_rule = molecule_substructure_as_query(rxn_mol, rule_atoms)
-
-                if not all(atom_retention_details["reaction_center"].values()):
-                    for n in rule_atoms & reaction_center_atoms:
-                        q_rule = clean_atom(
-                            q_rule, atom_retention_details["reaction_center"], n
-                        )
-
-                if not all(atom_retention_details["environment"].values()):
-                    for n in rule_atoms - reaction_center_atoms:
-                        q_rule = clean_atom(
-                            q_rule, atom_retention_details["environment"], n
-                        )
-
-                cleaned.append(q_rule)
-                break
+        source = next(
+            (mol for mol in reaction_molecules if rule_atoms <= set(mol.atoms_numbers)),
+            None,
+        )
+        if source is None:
+            continue
+        q_rule = molecule_substructure_as_query(source, rule_atoms)
+        for n in rule_atoms:
+            group = "reaction_center" if n in reaction_center_atoms else "environment"
+            attributes = atom_retention_details[group]
+            if not all(attributes.values()):
+                clean_atom(q_rule, attributes, n)
+        cleaned.append(q_rule)
     return cleaned
 
 
@@ -361,18 +352,14 @@ def create_substructures_and_reagents(
              - A list of reagents, included as is or as substructures, depending on the as_query_container flag.
 
     """
-    reactant_substructures = []
-    for reactant in reaction.reactants:
-        atoms = rule_atoms & set(reactant.atoms_numbers)
-        if atoms:
-            reactant_substructures.append(reactant.substructure(atoms))
-
-    product_substructures = []
-    for product in reaction.products:
-        atoms = rule_atoms & set(product.atoms_numbers)
-        if atoms:
-            product_substructures.append(product.substructure(atoms))
-
+    reactant_substructures, product_substructures = (
+        [
+            mol.substructure(atoms)
+            for mol in molecules
+            if (atoms := rule_atoms & set(mol.atoms_numbers))
+        ]
+        for molecules in (reaction.reactants, reaction.products)
+    )
     reagents = list(reaction.reagents) if keep_reagents else []
 
     return reactant_substructures, product_substructures, reagents
@@ -513,17 +500,11 @@ def validate_rule(rule: ReactionContainer, reaction: ReactionContainer) -> bool:
     try:
         for result_reaction in reactor(*reaction.reactants):  # unpack here
             try:
-                result_products = []
-                for result_product in result_reaction.products:
-                    tmp = result_product.copy()
-                    try:
-                        tmp.remove_coordinate_bonds(keep_to_terminal=False)
-                        tmp.kekule()
-                        if tmp.check_valence():
-                            continue
-                    except InvalidAromaticRing:
-                        continue
-                    result_products.append(result_product)
+                result_products = [
+                    m
+                    for m in result_reaction.products
+                    if valid_product(m, skip_invalid_rings=True)
+                ]
                 if set(reaction.products) == set(result_products) and len(
                     reaction.products
                 ) == len(result_products):
@@ -540,6 +521,31 @@ def validate_rule(rule: ReactionContainer, reaction: ReactionContainer) -> bool:
         # KeyError - iteration over reactor is finished and products are different from the original reaction
         return False
     return False
+
+
+def complete_stereo_references(reaction, rule_atoms):
+    """Expand included stereo centers transitively to preserve reference geometry."""
+    references = {}
+    for mol in (*reaction.reactants, *reaction.products):
+        for req in stereo_requirements(mol):
+            needed = stereo_reference_atoms(mol, req)
+            for n in req.atoms:
+                references.setdefault(n, []).append(needed)
+    pending = deque(rule_atoms)
+    while pending:
+        for needed in references.pop(pending.popleft(), ()):
+            added = needed - rule_atoms
+            rule_atoms.update(added)
+            pending.extend(added)
+
+
+def changed_stereo_atoms(events):
+    return {
+        n
+        for event in events
+        if event["event"] not in ("retained", "unspecified")
+        for n in event["atoms"]
+    }
 
 
 def create_rule(
@@ -582,9 +588,7 @@ def create_rule(
         center_atoms = set(cgr.center_atoms)
     source_stereo_events = stereo_events(reaction) if not config.ignore_stereo else []
     # CGRs omit stereo-only changes. They still need an extraction center.
-    for event in source_stereo_events:
-        if event["event"] not in ("retained", "unspecified"):
-            center_atoms.update(event["atoms"])
+    center_atoms.update(changed_stereo_atoms(source_stereo_events))
 
     # 2. add atoms of reaction environment based on config settings
     center_atoms = add_environment_atoms(
@@ -607,28 +611,10 @@ def create_rule(
     rule_atoms, meta_debug = add_leaving_incoming_groups(
         reaction, rule_atoms, config.keep_leaving_groups, config.keep_incoming_groups
     )
-    # Complete every included stereo reference once; adding a neighboring center
-    # may bring its own reference environment into scope.
-    references = {}
-    for mol in (*reaction.reactants, *reaction.products):
-        if any(
-            event["event"] == "unsupported_stereo_type"
-            for event in source_stereo_events
-        ):
-            # Unassessed stereo kept the complete source structures in the center.
-            continue
-        for req in stereo_requirements(mol):
-            needed = set(req.atoms)
-            for n in req.atoms:
-                needed.update(mol.neighbor_numbers(n))
-            for n in req.atoms:
-                references.setdefault(n, []).append(needed)
-    pending = deque(rule_atoms)
-    while pending:
-        for needed in references.pop(pending.popleft(), ()):
-            added = needed - rule_atoms
-            rule_atoms.update(added)
-            pending.extend(added)
+    if not any(
+        event["event"] == "unsupported_stereo_type" for event in source_stereo_events
+    ):
+        complete_stereo_references(reaction, rule_atoms)
 
     # 6. create substructures for reactants, products, and reagents
     reactant_substructures, product_substructures, reagents = (
@@ -728,12 +714,7 @@ def extract_rule_components(config, reaction, *, as_records):
     cgr = ~reaction
     center_components = [set(component) for component in cgr.centers_list]
     if not center_components and not config.ignore_stereo:
-        changed = {
-            n
-            for e in stereo_events(reaction)
-            if e["event"] not in ("retained", "unspecified")
-            for n in e["atoms"]
-        }
+        changed = changed_stereo_atoms(stereo_events(reaction))
         if changed:
             center_components = [changed]
     skip_full_validation = len(center_components) > 1
@@ -889,29 +870,22 @@ def _extract_rules_batch_worker(
             rules_payload, skipped = extract_rule_components(
                 config, reaction, as_records=True
             )
-            if skipped:
-                n_multi_product += 1
-                audit_entries.append(
-                    _make_audit_entry(
-                        index,
-                        raw_item,
-                        fmt,
-                        "extract_rules",
+            if skipped or not rules_payload:
+                n_multi_product += int(skipped)
+                error_type, message = (
+                    (
                         "SkippedMultiProduct",
-                        "single_product_only=True and reaction has multiple "
-                        "products after reagent removal",
+                        "single_product_only=True and reaction has multiple products after reagent removal",
                     )
-                )
-                continue
-            if not rules_payload:
-                audit_entries.append(
-                    _make_audit_entry(
-                        index,
-                        raw_item,
-                        fmt,
-                        "extract_rules",
+                    if skipped
+                    else (
                         "NoRulesExtracted",
                         "reaction parsed successfully but no rules were extracted",
+                    )
+                )
+                audit_entries.append(
+                    _make_audit_entry(
+                        index, raw_item, fmt, "extract_rules", error_type, message
                     )
                 )
                 continue
@@ -919,17 +893,14 @@ def _extract_rules_batch_worker(
         except Exception as e:
             if not ignore_errors:
                 raise
-            orig, source_info = extract_origin_fields(raw_item, fmt)
-            etype = type(e).__qualname__
-            stage = e.stage if hasattr(e, "stage") else "extract_rules"
             errors.append(
-                ErrorEntry(
-                    original=orig,
-                    source_info=source_info,
-                    stage=stage,
-                    error_type=etype,
-                    message=tsv_safe(str(e)),
-                    line_number=index,
+                _make_audit_entry(
+                    index,
+                    raw_item,
+                    fmt,
+                    getattr(e, "stage", "extract_rules"),
+                    type(e).__qualname__,
+                    str(e),
                 )
             )
     return ExtractionBatchResult(

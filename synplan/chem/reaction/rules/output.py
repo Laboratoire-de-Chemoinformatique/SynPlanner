@@ -58,10 +58,7 @@ class ExtractionResults:
         error_file: TextIO | None = None,
     ) -> int:
         """Ingest once; count each input as a rule source, error or skip."""
-        if stereo_file is not None:
-            for record in batch.stereo_records:
-                stereo_file.write(json.dumps(record, sort_keys=True) + "\n")
-        for index, records, product in batch.rule_records:
+        for index, records, _product in batch.rule_records:
             _update_rules_statistics(
                 self.all_rules,
                 self.eligible_rules,
@@ -72,25 +69,39 @@ class ExtractionResults:
             self.occurrences[index] = [
                 (record.cgr_key, record.reactor_validation) for record in records
             ]
-            if products_file is not None:
-                products_file.write(f"{index}\t{product}\n")
-        for error in batch.errors:
-            self._record_audit(error, self.error_counts)
-            if error_file is not None:
-                write_error_row(
-                    error_file,
-                    error.original,
-                    error.source_info,
-                    error.stage,
-                    error.error_type,
-                    error.message,
-                )
-        for entry in batch.audit_entries:
-            self._record_audit(entry, self.audit_counts)
+        for entries, counts in (
+            (batch.errors, self.error_counts),
+            (batch.audit_entries, self.audit_counts),
+        ):
+            for entry in entries:
+                self._record_audit(entry, counts)
+        self.write_batch(batch, products_file, stereo_file, error_file)
         self.multi_product += batch.n_multi_product
         count = len(batch.rule_records) + len(batch.errors) + len(batch.audit_entries)
         self.processed += count
         return count
+
+    @staticmethod
+    def write_batch(batch, products_file, stereo_file, error_file):
+        if stereo_file is not None:
+            stereo_file.writelines(
+                json.dumps(record, sort_keys=True) + "\n"
+                for record in batch.stereo_records
+            )
+        if products_file is not None:
+            products_file.writelines(
+                f"{index}\t{product}\n" for index, _, product in batch.rule_records
+            )
+        if error_file is not None:
+            for entry in batch.errors:
+                write_error_row(
+                    error_file,
+                    entry.original,
+                    entry.source_info,
+                    entry.stage,
+                    entry.error_type,
+                    entry.message,
+                )
 
     def _record_audit(self, entry: ErrorEntry, counts: Counter) -> None:
         if entry.line_number is not None:
@@ -306,37 +317,7 @@ def _make_rule_filter_audit_entry(
         for occurrence in rule_occurrences
     )
     reason_counts.pop("retained", None)
-
-    if not reason_counts:
-        error_type = "UnknownRuleFilter"
-        message = "reaction did not map to a retained rule for an unknown reason"
-    elif set(reason_counts) == {"below_min_popularity"}:
-        error_type = "BelowMinPopularity"
-        message = f"all extracted rules were below min_popularity={min_popularity}"
-    elif set(reason_counts) == {"multicenter"}:
-        error_type = "MultiCenter"
-        message = (
-            "full-reaction validation was skipped for all component rules "
-            "extracted from a multicenter reaction "
-            f"(rules={reason_counts['multicenter']})"
-        )
-    elif "reactor_validation_could_not_be_assessed" in reason_counts:
-        error_type = "ReactorValidationIncomplete"
-        message = f"reactor correspondence was not completely assessed ({dict(reason_counts)})"
-    elif all(reason.startswith("reactor_validation_") for reason in reason_counts):
-        error_type = "ReactorValidationFailed"
-        details = ", ".join(
-            f"{reason.removeprefix('reactor_validation_')}={count}"
-            for reason, count in sorted(reason_counts.items())
-        )
-        message = f"all extracted rules failed reactor validation ({details})"
-    else:
-        error_type = "AllRulesFiltered"
-        details = ", ".join(
-            f"{reason}={count}" for reason, count in sorted(reason_counts.items())
-        )
-        message = f"all extracted rules were filtered out ({details})"
-
+    error_type, message = rule_filter_message(reason_counts, min_popularity)
     return ErrorEntry(
         original="",
         stage="rule_filtering",
@@ -344,6 +325,41 @@ def _make_rule_filter_audit_entry(
         message=tsv_safe(message),
         line_number=index,
     )
+
+
+def rule_filter_message(reason_counts: Counter, min_popularity: int) -> tuple[str, str]:
+    if not reason_counts:
+        return (
+            "UnknownRuleFilter",
+            "reaction did not map to a retained rule for an unknown reason",
+        )
+    if set(reason_counts) == {"below_min_popularity"}:
+        return (
+            "BelowMinPopularity",
+            f"all extracted rules were below min_popularity={min_popularity}",
+        )
+    if set(reason_counts) == {"multicenter"}:
+        return (
+            "MultiCenter",
+            "full-reaction validation was skipped for all component rules "
+            f"extracted from a multicenter reaction (rules={reason_counts['multicenter']})",
+        )
+    if "reactor_validation_could_not_be_assessed" in reason_counts:
+        return (
+            "ReactorValidationIncomplete",
+            f"reactor correspondence was not completely assessed ({dict(reason_counts)})",
+        )
+    validation_failed = all(
+        reason.startswith("reactor_validation_") for reason in reason_counts
+    )
+    error_type = "ReactorValidationFailed" if validation_failed else "AllRulesFiltered"
+    label = "failed reactor validation" if validation_failed else "were filtered out"
+    prefix = "reactor_validation_" if validation_failed else ""
+    details = ", ".join(
+        f"{reason.removeprefix(prefix)}={count}"
+        for reason, count in sorted(reason_counts.items())
+    )
+    return error_type, f"all extracted rules {label} ({details})"
 
 
 def _write_reaction_audit_file(
@@ -375,10 +391,14 @@ def _write_reaction_audit_file(
                 original, source_info = extract_origin_fields(
                     raw_item, raw_reader.format
                 )
-            audit_file.write(
-                f"{index}\t{tsv_safe(original)}\t{tsv_safe(source_info)}\t"
-                f"{tsv_safe(entry.stage)}\t{tsv_safe(entry.error_type)}\t"
-                f"{tsv_safe(entry.message)}\n"
+            audit_file.write(f"{index}\t")
+            write_error_row(
+                audit_file,
+                original,
+                source_info,
+                entry.stage,
+                entry.error_type,
+                entry.message,
             )
 
 
@@ -398,6 +418,36 @@ def _rule_filter_summary(stats: dict[str, int]) -> list[str]:
     return lines
 
 
+def audit_summary(counts, heading):
+    if not counts:
+        return []
+    return [
+        heading,
+        *(
+            f"  {stage}/{etype}={count}"
+            for (stage, etype), count in counts.most_common()
+        ),
+    ]
+
+
+def reaction_summary(n_processed, sorted_rules, n_errors, n_multi_product):
+    n_covered = len({index for _, indices in sorted_rules for index in indices})
+    if n_processed:
+        summary_lines = [
+            f"Finished: processed {n_processed}, extracted {len(sorted_rules)} rules "
+            f"from {n_covered} reactions ({n_covered * 100 / n_processed:.1f}%), "
+            f"failed {n_errors}"
+        ]
+    else:
+        summary_lines = [f"Finished: processed 0 reactions, failed {n_errors}"]
+    if n_multi_product and n_processed:
+        summary_lines.append(
+            f"Reactions skipped (multi-product): {n_multi_product} "
+            f"({n_multi_product * 100 / n_processed:.1f}%)"
+        )
+    return summary_lines
+
+
 def print_extraction_summary(
     n_processed: int,
     sorted_rules: list[tuple[ExtractedRuleRecord, list[int]]],
@@ -408,41 +458,26 @@ def print_extraction_summary(
     audit_file_path: Path | None = None,
 ) -> None:
     """Print a categorized summary of rule extraction results."""
-    n_rules = len(sorted_rules)
-    n_errors = sum(error_counts.values())
-    covered_reactions = set()
-    for _rule, indices in sorted_rules:
-        covered_reactions.update(indices)
-    n_covered = len(covered_reactions)
-    if n_processed:
-        summary_lines = [
-            f"Finished: processed {n_processed}, extracted {n_rules} rules "
-            f"from {n_covered} reactions ({n_covered * 100 / n_processed:.1f}%), "
-            f"failed {n_errors}"
-        ]
-    else:
-        summary_lines = [f"Finished: processed 0 reactions, failed {n_errors}"]
-    # Reaction-level filtering
-    n_multi_product = filter_stats.get("skipped_multi_product", 0)
-    if n_multi_product and n_processed:
-        summary_lines.append(
-            f"Reactions skipped (multi-product): {n_multi_product} "
-            f"({n_multi_product * 100 / n_processed:.1f}%)"
-        )
+    summary_lines = reaction_summary(
+        n_processed,
+        sorted_rules,
+        sum(error_counts.values()),
+        filter_stats.get("skipped_multi_product", 0),
+    )
     summary_lines.extend(_rule_filter_summary(filter_stats))
-    if error_counts:
-        summary_lines.append("Extraction errors:")
-        for (stage, etype), count in error_counts.most_common():
-            summary_lines.append(f"  {stage}/{etype}={count}")
-    if audit_counts:
-        n_audited = sum(audit_counts.values())
-        summary_lines.append(f"Non-retained reactions: {n_audited}")
-        for (stage, etype), count in audit_counts.most_common():
-            summary_lines.append(f"  {stage}/{etype}={count}")
-    if error_file_path is not None:
-        summary_lines.append(f"Errors written to: {error_file_path}")
-    if audit_file_path is not None:
-        summary_lines.append(f"Reaction audit written to: {audit_file_path}")
+    summary_lines.extend(audit_summary(error_counts, "Extraction errors:"))
+    summary_lines.extend(
+        audit_summary(
+            audit_counts,
+            f"Non-retained reactions: {sum((audit_counts or {}).values())}",
+        )
+    )
+    for path, label in (
+        (error_file_path, "Errors written to"),
+        (audit_file_path, "Reaction audit written to"),
+    ):
+        if path is not None:
+            summary_lines.append(f"{label}: {path}")
     summary = "\n".join(summary_lines)
     print(summary)
     logger.info(summary)

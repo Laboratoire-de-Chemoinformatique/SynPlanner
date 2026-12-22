@@ -7,7 +7,7 @@ import gzip
 import json
 import os
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator
 from io import StringIO
 from os.path import splitext
 from pathlib import Path
@@ -74,6 +74,13 @@ class Reader(FileHandler):
 
     def __len__(self):
         return len(self._file)
+
+    def open_records(self, filename, file_type, reader, kwargs):
+        if self._file_type != file_type:
+            raise ValueError("File type incompatible -", filename)
+        kwargs.setdefault("calc_cis_trans", True)
+        kwargs.setdefault("strict_stereo", not kwargs.get("ignore_stereo", False))
+        self._file = reader(filename, indexable=True, **kwargs)
 
 
 def split_smiles_record(record: str) -> tuple[str, list[str]]:
@@ -273,6 +280,20 @@ class Writer(FileHandler):
     def __enter__(self):
         return self
 
+    def open_records(self, filename, file_type, writer, kwargs):
+        if self._file_type == "SMI":
+            self._file = open(filename, "w", encoding="utf-8", **kwargs)
+        elif self._file_type == file_type:
+            self._file = writer(filename, append=False, **kwargs)
+        else:
+            raise ValueError("File type incompatible -", filename)
+
+    def write_record(self, container, serializer, file_type):
+        if self._file_type == "SMI":
+            self._file.write(serializer(container) + "\n")
+        elif self._file_type == file_type:
+            self._file.write(container)
+
 
 class _ORDReadAdapter:
     """Adapts iter_ord_reactions to the Reader protocol used by ReactionReader."""
@@ -305,14 +326,10 @@ class ReactionReader(Reader):
         super().__init__(filename, **kwargs)
         if self._file_type == "SMI":
             self._file = SMILESRead(filename, **kwargs)
-        elif self._file_type == "RDF":
-            kwargs.setdefault("calc_cis_trans", True)
-            kwargs.setdefault("strict_stereo", not kwargs.get("ignore_stereo", False))
-            self._file = RDFRead(filename, indexable=True, **kwargs)
         elif self._file_type == "PB":
             self._file = _ORDReadAdapter(filename)
         else:
-            raise ValueError("File type incompatible -", filename)
+            self.open_records(filename, "RDF", RDFRead, kwargs)
 
 
 class ReactionWriter(Writer):
@@ -325,12 +342,7 @@ class ReactionWriter(Writer):
         """
         super().__init__(filename, mapping, **kwargs)
         self._rdf_header_written = False
-        if self._file_type == "SMI":
-            self._file = open(filename, "w", encoding="utf-8", **kwargs)
-        elif self._file_type == "RDF":
-            self._file = RDFWrite(filename, append=False, **kwargs)
-        else:
-            raise ValueError("File type incompatible -", filename)
+        self.open_records(filename, "RDF", RDFWrite, kwargs)
 
     def write(self, reaction: ReactionContainer):
         """Function to write a specific reaction to the file.
@@ -338,11 +350,7 @@ class ReactionWriter(Writer):
         :param reaction: The path and name of the file.
         :return: None.
         """
-        if self._file_type == "SMI":
-            rea_str = to_reaction_smiles_record(reaction)
-            self._file.write(rea_str + "\n")
-        elif self._file_type == "RDF":
-            self._file.write(reaction)
+        self.write_record(reaction, to_reaction_smiles_record, "RDF")
 
     def write_string(self, record: str):
         """Write a pre-serialized record directly, bypassing ReactionContainer.
@@ -388,12 +396,8 @@ class MoleculeReader(Reader):
         super().__init__(filename, **kwargs)
         if self._file_type == "SMI":
             self._file = SMILESRead(filename, ignore=True, **kwargs)
-        elif self._file_type == "SDF":
-            kwargs.setdefault("calc_cis_trans", True)
-            kwargs.setdefault("strict_stereo", not kwargs.get("ignore_stereo", False))
-            self._file = SDFRead(filename, indexable=True, **kwargs)
         else:
-            raise ValueError("File type incompatible -", filename)
+            self.open_records(filename, "SDF", SDFRead, kwargs)
 
 
 class MoleculeWriter(Writer):
@@ -405,12 +409,7 @@ class MoleculeWriter(Writer):
         :return: None.
         """
         super().__init__(filename, mapping, **kwargs)
-        if self._file_type == "SMI":
-            self._file = open(filename, "w", encoding="utf-8", **kwargs)
-        elif self._file_type == "SDF":
-            self._file = SDFWrite(filename, append=False, **kwargs)
-        else:
-            raise ValueError("File type incompatible -", filename)
+        self.open_records(filename, "SDF", SDFWrite, kwargs)
 
     def write(self, molecule: MoleculeContainer):
         """Function to write a specific molecule to the file.
@@ -418,11 +417,7 @@ class MoleculeWriter(Writer):
         :param molecule: The path and name of the file.
         :return: None.
         """
-        if self._file_type == "SMI":
-            mol_str = str(molecule)
-            self._file.write(mol_str + "\n")
-        elif self._file_type == "SDF":
-            self._file.write(molecule)
+        self.write_record(molecule, str, "SDF")
 
 
 def count_sdf_records(path: str | Path) -> int:
@@ -472,7 +467,7 @@ def read_json(path):
 
 
 @contextlib.contextmanager
-def atomic_output(path: str | Path) -> Iterator[Path]:
+def atomic_output(path: str | Path) -> Generator[Path, None, None]:
     """Publish a closed file on success, discarding the staging area on exit.
 
     A private directory on the destination filesystem also isolates SQLite
@@ -518,21 +513,14 @@ def _resolve_csv_column(fieldnames: list[str] | None, column: str) -> str:
 
 def count_smiles_records(path: str | Path) -> int:
     """Count number of non-empty SMILES records (lines)."""
-    p = Path(path)
-    with open(p, encoding="utf-8") as f:
-        return sum(1 for line in f if line.strip())
+    return sum(1 for _ in iter_smiles_records(path))
 
 
 def iter_smiles(path: str | Path) -> Iterator[str]:
     """Yield first whitespace-delimited token (SMILES) per non-empty line."""
-    p = Path(path)
-    with open(p, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            smiles_part, _source_fields = split_smiles_record(line)
-            yield smiles_part
+    for record in iter_smiles_records(path):
+        smiles_part, _source_fields = split_smiles_record(record)
+        yield smiles_part
 
 
 def iter_smiles_records(path: str | Path) -> Iterator[str]:
@@ -575,18 +563,14 @@ def iter_csv_smiles(
         if header:
             reader = csv.DictReader(f, delimiter=delimiter)
             column = _resolve_csv_column(reader.fieldnames, smiles_column)
-            for row in reader:
-                smi = (row.get(column) or "").strip()
-                if smi:
-                    yield smi
+            records = (row.get(column) for row in reader)
         else:
             reader = csv.reader(f, delimiter=delimiter)
-            for row in reader:
-                if not row:
-                    continue
-                smi = (row[0] or "").strip()
-                if smi:
-                    yield smi
+            records = (row[0] for row in reader if row)
+        for record in records:
+            smi = (record or "").strip()
+            if smi:
+                yield smi
 
 
 def iter_csv_smiles_blocks(
@@ -636,26 +620,21 @@ def iter_rdf_text_blocks(path: str | Path, records_per_block: int) -> Iterator[s
     buf: list[str] = []
     count = 0
     step = max(1, records_per_block)
-    in_header = True
-    delimiters: tuple[str, ...] = ("$RFMT", "$MFMT")
+    delimiters = ("$RFMT", "$MFMT")
     with open(p, encoding="utf-8") as f:
+        # The first record start determines the framing for the whole stream.
         for line in f:
-            if in_header:
-                if line.startswith(("$RFMT", "$MFMT", "$RXN")):
-                    in_header = False
-                    # If the first delimiter is a bare $RXN (no $RFMT/$MFMT
-                    # wrapper anywhere ahead of it), records are split on
-                    # $RXN. Otherwise $RFMT/$MFMT delimit.
-                    if line.startswith("$RXN"):
-                        delimiters = ("$RXN",)
-                    buf.append(line)
-                continue
+            if line.startswith((*delimiters, "$RXN")):
+                if line.startswith("$RXN"):
+                    delimiters = ("$RXN",)
+                buf.append(line)
+                break
+        for line in f:
             if line.startswith(delimiters):
                 count += 1
                 if count % step == 0:
                     yield "".join(buf)
-                    buf = [line]
-                    continue
+                    buf = []
             buf.append(line)
     if buf:
         yield "".join(buf)
@@ -689,27 +668,18 @@ def parse_reaction(
     :param ignore_stereo: If True, discard atom/bond stereochemistry while
         parsing. Atom-map checks still use the original string.
     """
-    if check_atom_mapping != "off":
-        from synplan.chem.utils import (
-            reaction_mapping_status,
-            reaction_string_mapping_status,
-        )
-
     if isinstance(item, ReactionContainer):
         rxn = item
         if ignore_stereo:
             rxn = rxn.copy()
             rxn.clean_stereo()
-        if check_atom_mapping != "off":
-            status = reaction_mapping_status(rxn)
-            _check_mapping_status(status, check_atom_mapping)
-            rxn.meta["mapping_status"] = status
-        return rxn
-    if fmt == "smi":
+    elif fmt == "smi":
         smiles_part, source_fields = split_smiles_record(item)
-        # String-based check works for SMILES and rule SMARTS alike; the
-        # SMARTS parser drops parsed_mapping so container check would lie.
+        # Mapping must be checked before parsing, since the SMARTS parser
+        # drops parsed_mapping.
         if check_atom_mapping != "off":
+            from synplan.chem.utils import reaction_string_mapping_status
+
             status = reaction_string_mapping_status(smiles_part)
             _check_mapping_status(status, check_atom_mapping)
 
@@ -719,7 +689,7 @@ def parse_reaction(
         if check_atom_mapping != "off":
             rxn.meta["mapping_status"] = status
         return rxn
-    else:  # rdf block
+    else:
         with RDFRead(
             StringIO(item),
             ignore=True,
@@ -728,11 +698,14 @@ def parse_reaction(
             strict_stereo=not ignore_stereo,
         ) as r:
             rxn = next(iter(r))
-        if check_atom_mapping != "off":
-            status = reaction_mapping_status(rxn)
-            _check_mapping_status(status, check_atom_mapping)
-            rxn.meta["mapping_status"] = status
-        return rxn
+
+    if check_atom_mapping != "off":
+        from synplan.chem.utils import reaction_mapping_status
+
+        status = reaction_mapping_status(rxn)
+        _check_mapping_status(status, check_atom_mapping)
+        rxn.meta["mapping_status"] = status
+    return rxn
 
 
 # Process-pool worker globals (set via init_parse_worker, read in parse_one).

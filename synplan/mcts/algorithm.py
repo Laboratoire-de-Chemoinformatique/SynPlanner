@@ -84,9 +84,7 @@ class NMCSPlayoutMixin:
         if self.tree.time_limit_reached():
             return node_id, sequence
 
-        if node_id not in self.tree.expanded_nodes:
-            self.tree._expand_node(node_id)
-            self.tree.expanded_nodes.add(node_id)
+        self.tree._expand_once(node_id)
 
         all_children = self.tree.children[node_id].union(
             self.tree.redundant_children[node_id]
@@ -97,54 +95,43 @@ class NMCSPlayoutMixin:
                 self._mark_solved(node_id)
                 return node_id, sequence
 
-            selected_id = None
-            if mode == "greedy":
-                best_value = -float("inf")
-                for cid in all_children:
-                    if self.tree.nodes[cid].is_solved():
-                        self._mark_solved(cid)
-                        sequence.append(cid)
-                        return cid, sequence
-                    value = self.tree._get_node_value(cid)
-                    if value > best_value:
-                        best_value = value
-                        selected_id = cid
-
-            elif mode == "random":
-                candidate = choice(list(all_children))
-                if self.tree.nodes[candidate].is_solved():
-                    self._mark_solved(candidate)
-                    sequence.append(candidate)
-                    return candidate, sequence
-                selected_id = candidate
-
-            elif mode == "policy":
-                best_value = -float("inf")
-                for cid in all_children:
-                    if self.tree.nodes[cid].is_solved():
-                        self._mark_solved(cid)
-                        sequence.append(cid)
-                        return cid, sequence
-                    value = self.tree.nodes[cid].prob
-                    if value > best_value:
-                        best_value = value
-                        selected_id = cid
-
-            if selected_id is not None:
-                sequence.append(selected_id)
-                node_id = selected_id
-                all_children = self.tree.children[node_id].union(
-                    self.tree.redundant_children[node_id]
-                )
-                if node_id not in self.tree.expanded_nodes:
-                    self.tree._expand_node(node_id)
-                    self.tree.expanded_nodes.add(node_id)
-            else:
+            selected_id = self.select_playout_child(all_children, mode)
+            if selected_id is None:
                 return node_id, sequence
+            sequence.append(selected_id)
+            if self.tree.nodes[selected_id].is_solved():
+                self._mark_solved(selected_id)
+                return selected_id, sequence
+
+            node_id = selected_id
+            all_children = self.tree.children[node_id].union(
+                self.tree.redundant_children[node_id]
+            )
+            self.tree._expand_once(node_id)
 
             depth += 1
 
         return node_id, sequence
+
+    def select_playout_child(self, children, mode):
+        if mode == "random":
+            return choice(list(children))
+        if mode not in ("greedy", "policy"):
+            return None
+
+        selected_id = None
+        best_value = -float("inf")
+        for child_id in children:
+            if self.tree.nodes[child_id].is_solved():
+                return child_id
+            value = (
+                self.tree._get_node_value(child_id)
+                if mode == "greedy"
+                else self.tree.nodes[child_id].prob
+            )
+            if value > best_value:
+                best_value, selected_id = value, child_id
+        return selected_id
 
 
 class _FrontierSearch(BaseSearchStrategy):
@@ -392,76 +379,111 @@ class UCT(BaseSearchStrategy):
         `search_strategy` (evaluation-first aggregates children; expansion-first
         evaluates the current node via the evaluator).
         """
-        curr_depth, node_id = 0, 1  # start from the root node_id
-
-        explore_route = True
-        while explore_route:
+        curr_depth, node_id = 0, 1
+        self.tree.visited_nodes.add(node_id)
+        while self.tree.nodes[node_id].visit:
+            if not self.tree.children[node_id]:
+                self.tree._update_visits(node_id)
+                return False, [node_id]
+            node_id = self._select_node(node_id)
+            curr_depth += 1
             self.tree.visited_nodes.add(node_id)
 
-            if self.tree.nodes[node_id].visit:  # already visited
-                if not self.tree.children[node_id]:  # dead node
-                    self.tree._update_visits(node_id)
-                    explore_route = False
-                else:
-                    node_id = self._select_node(node_id)  # select the child node
-                    curr_depth += 1
-            else:
-                if self.tree.nodes[node_id].is_solved():  # found route
-                    self.tree._update_visits(
-                        node_id
-                    )  # prevents expanding of bb node_id
-                    self._mark_solved(node_id)
-                    return True, [node_id]
+        if self.tree.nodes[node_id].is_solved():
+            self.tree._update_visits(node_id)
+            self._mark_solved(node_id)
+            return True, [node_id]
 
-                if (
-                    curr_depth < self.tree.config.max_depth
-                ):  # expand node if depth limit is not reached
-                    self.tree._expand_node(node_id)
-                    self.tree.expanded_nodes.add(node_id)
+        if curr_depth >= self.tree.config.max_depth:
+            self._backpropagate(node_id, self.tree.nodes[node_id].total_value)
+            self.tree._update_visits(node_id)
+            return False, [node_id]
 
-                    value_to_backprop = -1.0  # node was not expanded
-                    if self.tree.children[node_id]:
-                        if self.tree.config.search_strategy == "evaluation_first":
-                            # recalculate node value based on children synthesisability and backpropagation
-                            child_values = [
-                                self.tree.nodes[child_id].init_value
-                                for child_id in self.tree.children[node_id]
-                            ]
-                            if self.evaluation_agg == "max":
-                                value_to_backprop = max(child_values)
-                            else:  # average
-                                value_to_backprop = sum(child_values) / len(
-                                    self.tree.children[node_id]
-                                )
-                        elif self.tree.config.search_strategy == "expansion_first":
-                            value_to_backprop = self.tree._get_node_value(node_id)
+        self.tree._expand_node(node_id)
+        self.tree.expanded_nodes.add(node_id)
+        self._backpropagate(node_id, self.expanded_value(node_id))
+        self.tree._update_visits(node_id)
+        solved = set()
+        for child_id in self.tree.children[node_id]:
+            if self.tree.nodes[child_id].is_solved():
+                solved.add(child_id)
+                self._mark_solved(child_id)
+        return (True, list(solved)) if solved else (False, [node_id])
 
-                    # backpropagation
-                    self._backpropagate(node_id, value_to_backprop)
-                    self.tree._update_visits(node_id)
-                    explore_route = False
-
-                    if self.tree.children[node_id]:
-                        # found after expansion
-                        found_after_expansion = set()
-                        for child_id in iter(self.tree.children[node_id]):
-                            if self.tree.nodes[child_id].is_solved():
-                                found_after_expansion.add(child_id)
-                                if child_id not in self.tree.winning_nodes:
-                                    self.tree.winning_nodes.append(child_id)
-
-                        if found_after_expansion:
-                            self.tree.found_a_route = True
-                            return True, list(found_after_expansion)
-                else:
-                    self._backpropagate(node_id, self.tree.nodes[node_id].total_value)
-                    self.tree._update_visits(node_id)
-                    explore_route = False
-
-        return False, [node_id]
+    def expanded_value(self, node_id: int) -> float:
+        children = self.tree.children[node_id]
+        if not children:
+            return -1.0
+        if self.tree.config.search_strategy == "evaluation_first":
+            values = [self.tree.nodes[child_id].init_value for child_id in children]
+            return (
+                max(values)
+                if self.evaluation_agg == "max"
+                else sum(values) / len(values)
+            )
+        if self.tree.config.search_strategy == "expansion_first":
+            return self.tree._get_node_value(node_id)
+        return -1.0
 
 
-class NestedMonteCarlo(NMCSPlayoutMixin, BaseSearchStrategy):
+class NestedSearch(NMCSPlayoutMixin, BaseSearchStrategy):
+    """Common progress reporting and single-pass execution for nested searches."""
+
+    def __init__(self, tree):
+        super().__init__(tree)
+        self.nmcs_level = getattr(tree.config, "nmcs_level", 2)
+        self.playout_mode = getattr(tree.config, "nmcs_playout_mode", "greedy")
+        self._progress_bar = None
+        self.reset_progress()
+
+    def reset_progress(self):
+        self._nodes_explored = 0
+        self._current_depth = 0
+        self._routes_found = 0
+
+    def report_progress(self, depth, **extra):
+        self._nodes_explored += 1
+        self._current_depth = max(self._current_depth, depth)
+        if self._progress_bar is not None:
+            self._progress_bar.set_postfix(
+                {
+                    "nodes": self._nodes_explored,
+                    "depth": self._current_depth,
+                    **extra,
+                    "routes": self._routes_found,
+                    "tree_size": len(self.tree.expanded_nodes),
+                },
+                refresh=True,
+            )
+            self._progress_bar.update(0)
+
+    def run_nested_search(self, description, search, *args):
+        if self.tree.curr_iteration > 1:
+            return False, [1]
+
+        from tqdm.auto import tqdm
+
+        self.reset_progress()
+        if not self.tree.config.silent:
+            self._progress_bar = tqdm(
+                desc=description,
+                unit="nodes",
+                leave=True,
+                bar_format="{desc}: {elapsed} | {postfix}",
+            )
+        try:
+            leaf_id, _ = search(1, self.nmcs_level, 1, *args)
+            if self.tree.nodes[leaf_id].is_solved():
+                self._mark_solved(leaf_id)
+                return True, [leaf_id]
+            return False, [leaf_id]
+        finally:
+            if self._progress_bar is not None:
+                self._progress_bar.close()
+                self._progress_bar = None
+
+
+class NestedMonteCarlo(NestedSearch):
     """Nested Monte Carlo Search (NMCS) over the tree.
 
     Performs recursive rollouts with increasing nesting depth. At level 1, a
@@ -474,66 +496,14 @@ class NestedMonteCarlo(NMCSPlayoutMixin, BaseSearchStrategy):
     def __init__(self, tree):
         """Initialize NMCS with nesting level from config and caches."""
         super().__init__(tree)
-        cfg = self.tree.config
-        self.nmcs_level = getattr(cfg, "nmcs_level", 2)
-        self.playout_mode = getattr(cfg, "nmcs_playout_mode", "greedy")
         self.rollout_cache = {}
-        # Progress tracking
-        self._progress_bar = None
-        self._nodes_explored = 0
-        self._current_depth = 0
-        self._routes_found = 0
 
     def _update_progress(self, depth: int, node_id: int) -> None:
-        """Update progress bar with current search state."""
-        self._nodes_explored += 1
-        self._current_depth = max(self._current_depth, depth)
-        if self._progress_bar is not None:
-            self._progress_bar.set_postfix(
-                {
-                    "nodes": self._nodes_explored,
-                    "depth": self._current_depth,
-                    "routes": self._routes_found,
-                    "tree_size": len(self.tree.expanded_nodes),
-                },
-                refresh=True,
-            )
-            self._progress_bar.update(0)  # Refresh display
+        self.report_progress(depth)
 
     def step(self) -> tuple[bool, list[int]]:
-        """Perform a single NMCS pass from the root (level = `NMCS_level`)."""
-        if self.tree.curr_iteration > 1:
-            # Deterministic NMCS single pass
-            return False, [1]
-
-        # Initialize progress bar for NMCS
-        from tqdm.auto import tqdm
-
-        self._nodes_explored = 0
-        self._current_depth = 0
-        self._routes_found = 0
-
-        if not self.tree.config.silent:
-            self._progress_bar = tqdm(
-                desc=f"NMCS (level={self.nmcs_level})",
-                unit="nodes",
-                leave=True,
-                bar_format="{desc}: {elapsed} | {postfix}",
-            )
-
-        try:
-            node_id = 1
-            best_node_id, _ = self.NMCS(node_id, self.nmcs_level, 1)
-
-            if self.tree.nodes[best_node_id].is_solved():
-                self._mark_solved(best_node_id)
-                return True, [best_node_id]
-
-            return False, [best_node_id]
-        finally:
-            if self._progress_bar is not None:
-                self._progress_bar.close()
-                self._progress_bar = None
+        """Perform a single NMCS pass from the root."""
+        return self.run_nested_search(f"NMCS (level={self.nmcs_level})", self.NMCS)
 
     def NMCS(self, node_id, level, depth):
         """Recursive nested Monte Carlo search.
@@ -551,9 +521,7 @@ class NestedMonteCarlo(NMCSPlayoutMixin, BaseSearchStrategy):
         best_node_id = node_id
         best_path: list[int] = []
         chosen_path: list[int] = []
-        if node_id not in self.tree.expanded_nodes:
-            self.tree._expand_node(node_id)
-            self.tree.expanded_nodes.add(node_id)
+        self.tree._expand_once(node_id)
         best_score = -float("inf")
         all_children = self.tree.children[node_id].union(
             self.tree.redundant_children[node_id]
@@ -578,9 +546,7 @@ class NestedMonteCarlo(NMCSPlayoutMixin, BaseSearchStrategy):
                     if self.tree.stop_at_first:
                         return candidate_id, chosen_path
                     continue
-                if child_id not in self.tree.expanded_nodes:
-                    self.tree._expand_node(child_id)
-                    self.tree.expanded_nodes.add(child_id)
+                self.tree._expand_once(child_id)
                 if level == 1:
                     path: list[int] = []
                     if candidate_id in self.rollout_cache:
@@ -621,18 +587,13 @@ class NestedMonteCarlo(NMCSPlayoutMixin, BaseSearchStrategy):
             depth += 1
             chosen_path.append(best_path.pop(0))
 
-            if (node_id not in self.tree.expanded_nodes) and (
-                node_id not in self.tree.winning_nodes
-            ):
-                self.tree._expand_node(node_id)
-                self.tree.expanded_nodes.add(node_id)
+            if node_id not in self.tree.winning_nodes:
+                self.tree._expand_once(node_id)
 
         return best_node_id, chosen_path
 
 
-class LazyNestedMonteCarlo(
-    NMCSPlayoutMixin, ScoredFrontierMixin, DepthThresholdsMixin, BaseSearchStrategy
-):
+class LazyNestedMonteCarlo(ScoredFrontierMixin, DepthThresholdsMixin, NestedSearch):
     """Lazy NMCS variant using percentile thresholds to restrict candidates.
 
     For each node, it estimates rollout scores for children and keeps only those
@@ -643,75 +604,29 @@ class LazyNestedMonteCarlo(
     def __init__(self, tree):
         """Initialize lazy NMCS with thresholds and nesting level from config."""
         super().__init__(tree)
-        cfg = self.tree.config
-        self.frontier: list[
-            list[int | float]
-        ] = []  # (node_id, score, depth, is_expanded)
+        self.frontier: list[list[int | float]] = []
         self.reset_depth_thresholds()
-        self.nmcs_level = getattr(cfg, "nmcs_level", 2)
-        self.playout_mode = getattr(cfg, "nmcs_playout_mode", "greedy")
-        self.lnmcs_ratio = getattr(cfg, "lnmcs_ratio", 0.2)
-        # Progress tracking
-        self._progress_bar = None
-        self._nodes_explored = 0
+        self.lnmcs_ratio = getattr(tree.config, "lnmcs_ratio", 0.2)
+
+    def reset_progress(self):
+        super().reset_progress()
         self._candidates_pruned = 0
-        self._current_depth = 0
-        self._routes_found = 0
 
     def _update_progress(
         self, depth: int, candidates_count: int, total_children: int
     ) -> None:
-        """Update progress bar with current search state."""
-        self._nodes_explored += 1
-        self._current_depth = max(self._current_depth, depth)
         self._candidates_pruned += total_children - candidates_count
-        if self._progress_bar is not None:
-            self._progress_bar.set_postfix(
-                {
-                    "nodes": self._nodes_explored,
-                    "depth": self._current_depth,
-                    "pruned": self._candidates_pruned,
-                    "routes": self._routes_found,
-                    "tree_size": len(self.tree.expanded_nodes),
-                },
-                refresh=True,
-            )
-            self._progress_bar.update(0)
+        self.report_progress(depth, pruned=self._candidates_pruned)
 
     def step(self) -> tuple[bool, list[int]]:
         """Perform one lazy NMCS iteration using percentile-based candidate pruning."""
         self.frontier = []
         self.reset_depth_thresholds()
-        if self.tree.curr_iteration > 1:
-            return False, [1]
-
-        # Initialize progress bar
-        from tqdm.auto import tqdm
-
-        self._nodes_explored = 0
-        self._candidates_pruned = 0
-        self._current_depth = 0
-        self._routes_found = 0
-
-        if not self.tree.config.silent:
-            self._progress_bar = tqdm(
-                desc=f"LazyNMCS (level={self.nmcs_level}, ratio={self.lnmcs_ratio})",
-                unit="nodes",
-                leave=True,
-                bar_format="{desc}: {elapsed} | {postfix}",
-            )
-
-        try:
-            node_id = 1
-            leaf_id, _ = self.LNMCS(node_id, self.nmcs_level, 1, self.lnmcs_ratio)
-            if self.tree.nodes[leaf_id].is_solved():
-                self._mark_solved(leaf_id)
-                return True, [leaf_id]
-            return False, [leaf_id]
-        finally:
-            if self._progress_bar is not None:
-                self._progress_bar.close()
-                self._progress_bar = None
+        return self.run_nested_search(
+            f"LazyNMCS (level={self.nmcs_level}, ratio={self.lnmcs_ratio})",
+            self.LNMCS,
+            self.lnmcs_ratio,
+        )
 
     def LNMCS(self, node_id, level, depth, prune_ratio):
         """Lazy NMCS recursion selecting candidates above a percentile cut-off.
@@ -728,9 +643,7 @@ class LazyNestedMonteCarlo(
         best_node_id = node_id
         best_path: list[int] = []
         chosen_path: list[int] = []
-        if node_id not in self.tree.expanded_nodes:
-            self.tree._expand_node(node_id)
-            self.tree.expanded_nodes.add(node_id)
+        self.tree._expand_once(node_id)
         best_score = -float("inf")
         while self.tree.children[node_id]:
             if self.tree.time_limit_reached():
@@ -753,9 +666,7 @@ class LazyNestedMonteCarlo(
                         chosen_path.append(child_id)
                         return child_id, chosen_path
                     continue
-                if child_id not in self.tree.expanded_nodes:
-                    self.tree._expand_node(child_id)
-                    self.tree.expanded_nodes.add(child_id)
+                self.tree._expand_once(child_id)
 
                 eval_id, path = self.select_nmcs_path(child_id, depth + 1, "greedy")
                 if self.tree.nodes[eval_id].is_solved():
@@ -823,10 +734,7 @@ class LazyNestedMonteCarlo(
             depth += 1
             chosen_path.append(best_path.pop(0))
 
-            if (node_id not in self.tree.expanded_nodes) and (
-                node_id not in self.tree.winning_nodes
-            ):
-                self.tree._expand_node(node_id)
-                self.tree.expanded_nodes.add(node_id)
+            if node_id not in self.tree.winning_nodes:
+                self.tree._expand_once(node_id)
 
         return best_node_id, chosen_path

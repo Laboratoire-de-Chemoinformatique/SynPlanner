@@ -30,6 +30,13 @@ SCHEMA_VERSION = 2
 PREPARATION_VERSION = 2
 
 
+def read_catalogue_metadata(connection, path, expected_cache_id):
+    metadata = json.loads(connection.execute("SELECT json FROM metadata").fetchone()[0])
+    if expected_cache_id is not None and metadata["cache_id"] != expected_cache_id:
+        raise ValueError(f"{path}: building-block catalogue release changed")
+    return frozendict(metadata)
+
+
 class SQLiteBuildingBlockCatalogue(Mapping[str, tuple[BuildingBlock, ...]]):
     """Read-only stock; each thread opens its own connection on first lookup.
 
@@ -42,18 +49,11 @@ class SQLiteBuildingBlockCatalogue(Mapping[str, tuple[BuildingBlock, ...]]):
         self._path = Path(path).resolve(strict=True)
         self._local = threading.local()
         with closing(self._connect()) as connection:
-            self._metadata = frozendict(
-                json.loads(
-                    connection.execute("SELECT json FROM metadata").fetchone()[0]
-                )
+            self._metadata = read_catalogue_metadata(
+                connection, self._path, expected_cache_id
             )
         if self._metadata.get("schema_version") not in (1, SCHEMA_VERSION):
             raise ValueError(f"{self._path}: unsupported building-block SQLite schema")
-        if (
-            expected_cache_id is not None
-            and self._metadata["cache_id"] != expected_cache_id
-        ):
-            raise ValueError(f"{self._path}: building-block catalogue release changed")
         if self.record_count < 1 or len(self) < 1:
             raise ValueError(f"{self._path}: building-block catalogue is empty")
         self._record_sql = (
@@ -86,14 +86,13 @@ class SQLiteBuildingBlockCatalogue(Mapping[str, tuple[BuildingBlock, ...]]):
     def _reader(self):
         if not hasattr(self._local, "connection"):
             connection = self._connect()
-            metadata = json.loads(
-                connection.execute("SELECT json FROM metadata").fetchone()[0]
-            )
-            if metadata["cache_id"] != self._metadata["cache_id"]:
-                connection.close()
-                raise ValueError(
-                    f"{self._path}: building-block catalogue release changed"
+            try:
+                read_catalogue_metadata(
+                    connection, self._path, self._metadata["cache_id"]
                 )
+            except Exception:
+                connection.close()
+                raise
             self._local.connection = connection
             self._local.pid = os.getpid()
 
@@ -190,8 +189,9 @@ def _rows(blocks: Iterable[BuildingBlock]):
         )
 
 
-def _index_blocks(connection, source, prepared, num_workers, writer):
-    """Index prepared identities strictly; only raw rows may add offers."""
+def _index_blocks(connection, source, num_workers, writer):
+    """Index prepared identities strictly. Only raw rows may add offers."""
+    prepared = preparation.is_prepared_catalogue(source)
     connection.execute(
         "CREATE TABLE blocks (inchikey TEXT NOT NULL, record TEXT NOT NULL, "
         "variant TEXT NOT NULL, UNIQUE(inchikey, variant))"
@@ -223,30 +223,13 @@ def _index_blocks(connection, source, prepared, num_workers, writer):
     records, buckets = connection.execute(
         "SELECT count(*), count(DISTINCT substr(inchikey,1,14)) FROM blocks"
     ).fetchone()
-    if not records and not prepared and not error_count:
+    if not prepared and records + error_count == 0:
         writer.writerow((1, "catalogue contains no data rows"))
         error_count = 1
     return records, buckets, error_count
 
 
-def build_catalogue(source: Path, output: Path, *, num_workers: int = 1) -> Path:
-    """Stream validated JSON or ordered raw TSV batches to an atomic SQLite file.
-
-    Prepared-file defects reject the artifact. Raw-row errors are reported while
-    valid rows retain the first SMILES and distinct supplier offers per material.
-    """
-
-    source, output = Path(source).resolve(strict=True), Path(output).resolve()
-    if source == output:
-        raise ValueError("input_file name and output_file name cannot be the same.")
-    if num_workers < 1:
-        raise ValueError("num_workers must be >= 1")
-    prepared = source.name.lower().endswith((".json", ".json.gz"))
-    if not prepared and not source.name.lower().endswith((".tsv", ".tsv.gz")):
-        raise ValueError(
-            "Catalogue input must be prepared JSON/JSON.GZ or raw vendor TSV/TSV.GZ"
-        )
-    before = _source_token(source)
+def catalogue_source_info(source):
     digest = hashlib.sha256()
     with source.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -259,48 +242,77 @@ def build_catalogue(source: Path, output: Path, *, num_workers: int = 1) -> Path
     cache_id = hashlib.sha256(
         json.dumps([source_sha256, metadata_text, _versions()]).encode()
     ).hexdigest()
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "preparation_version": PREPARATION_VERSION,
+        "chython_version": _versions()[2],
+        "cache_id": cache_id,
+        "source_sha256": source_sha256,
+        "source_path": str(source),
+        "source_metadata": metadata_text,
+    }
+
+
+def validate_catalogue_input(source, output, num_workers):
+    if source == output:
+        raise ValueError("input_file name and output_file name cannot be the same.")
+    if num_workers < 1:
+        raise ValueError("num_workers must be >= 1")
+    prepared = preparation.is_prepared_catalogue(source)
+    if not prepared and not source.name.lower().endswith((".tsv", ".tsv.gz")):
+        raise ValueError(
+            "Catalogue input must be prepared JSON/JSON.GZ or raw vendor TSV/TSV.GZ"
+        )
+
+
+def write_catalogue(source, temporary, error_temporary, num_workers):
+    """Populate one database transaction against a stable source version."""
+    before = _source_token(source)
+    metadata = catalogue_source_info(source)
+    error_temporary.touch(mode=0o600)
+    with (
+        error_temporary.open("w", encoding="utf-8", newline="") as error_handle,
+        closing(sqlite3.connect(temporary)) as connection,
+        connection,
+    ):
+        connection.execute("PRAGMA cache_size=-8192")
+        writer = csv.writer(error_handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(("line_number", "error"))
+        records, buckets, error_count = _index_blocks(
+            connection, source, num_workers, writer
+        )
+        if records and _source_token(source) != before:
+            raise ValueError(
+                f"{source}: source changed during catalogue preparation; retry"
+            )
+        metadata.update(records=records, buckets=buckets, rejected_rows=error_count)
+        connection.execute("CREATE TABLE metadata (json TEXT NOT NULL)")
+        connection.execute("INSERT INTO metadata VALUES (?)", (json.dumps(metadata),))
+    return records, error_count
+
+
+def build_catalogue(source: Path, output: Path, *, num_workers: int = 1) -> Path:
+    """Stream validated JSON or ordered raw TSV batches to an atomic SQLite file.
+
+    Prepared-file defects reject the artifact. Raw-row errors are reported while
+    valid rows retain the first SMILES and distinct supplier offers per material.
+    """
+
+    source, output = Path(source).resolve(strict=True), Path(output).resolve()
+    validate_catalogue_input(source, output, num_workers)
     logger.info("Preparing SQLite building blocks from %s", source)
     errors = output.with_name(output.name + ".errors.tsv")
     with atomic_output(output) as temporary:
         error_temporary = temporary.with_name(errors.name)
-        error_temporary.touch(mode=0o600)
-        with (
-            error_temporary.open("w", encoding="utf-8", newline="") as error_handle,
-            closing(sqlite3.connect(temporary)) as connection,
-            connection,
-        ):
-            connection.execute("PRAGMA cache_size=-8192")
-            writer = csv.writer(error_handle, delimiter="\t", lineterminator="\n")
-            writer.writerow(("line_number", "error"))
-            records, buckets, error_count = _index_blocks(
-                connection, source, prepared, num_workers, writer
-            )
-            if records and _source_token(source) != before:
-                raise ValueError(
-                    f"{source}: source changed during catalogue preparation; retry"
-                )
-            metadata = {
-                "schema_version": SCHEMA_VERSION,
-                "preparation_version": PREPARATION_VERSION,
-                "chython_version": _versions()[2],
-                "cache_id": cache_id,
-                "source_sha256": source_sha256,
-                "source_path": str(source),
-                "source_metadata": metadata_text,
-                "records": records,
-                "buckets": buckets,
-                "rejected_rows": error_count,
-            }
-            connection.execute("CREATE TABLE metadata (json TEXT NOT NULL)")
-            connection.execute(
-                "INSERT INTO metadata VALUES (?)", (json.dumps(metadata),)
-            )
+        records, error_count = write_catalogue(
+            source, temporary, error_temporary, num_workers
+        )
         if error_count:
             os.replace(error_temporary, errors)
         if not records:
             raise ValueError(
                 f"{source}: building-block catalogue is empty"
-                if prepared
+                if preparation.is_prepared_catalogue(source)
                 else f"{source}: no valid rows; {error_count} invalid row(s) reported in {errors}"
             )
         # ponytail: competing first builds may repeat work. Prepare once before

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, fields
 from hashlib import sha256
 from itertools import pairwise
 from math import log
+from statistics import fmean
 from time import time
 
 from chython import smiles
@@ -20,16 +21,17 @@ from synplan.chem.building_blocks import (
 )
 from synplan.chem.precursor import Precursor
 from synplan.chem.reaction import CanonicalRetroReactor, Reaction, apply_reaction_rule
+from synplan.chem.reaction.reactor import prepare_products, stereo_free_rule
 from synplan.chem.reaction.routes.route import Route, tree_step_metadata, tree_steps
 from synplan.chem.reaction.rules import POLICY_SOURCE_NAME
 from synplan.chem.stereo import (
     StereoObligations,
     UnresolvedStereo,
-    assess_inheritance,
     has_stereo,
     has_stereo_groups,
     stereo_requirements,
 )
+from synplan.chem.stereo_evidence import assess_product_stereo, route_stereo_summary
 from synplan.mcts.config import TreeConfig
 from synplan.mcts.evaluation import EvaluationStrategy
 from synplan.mcts.node import Node
@@ -43,6 +45,7 @@ from .algorithm import (
     LazyNestedMonteCarlo,
     NestedMonteCarlo,
 )
+from .forward import assess_forward_candidate
 
 ALGORITHMS = {
     "breadth_first": BreadthFirst,
@@ -130,6 +133,21 @@ class _RuleCandidate:
     rule_source: str
     policy_rank: int | None
 
+    def precursors(self, products, rule_key):
+        """Tag validated products without repeating canonicalization."""
+        for molecule in products:
+            molecule.meta.update(
+                reactor_id=self.rule_id,
+                rule_source=self.rule_source,
+                rule_key=rule_key,
+                policy_rank=self.policy_rank,
+            )
+        return tuple(Precursor(mol, canonicalize=False) for mol in products)
+
+    def prior(self, products, min_mol_size):
+        """Priority rules start at 1.0, so their prior is the usable fragment count."""
+        return self.probability * sum(len(mol) > min_mol_size for mol in products)
+
 
 _REMOVED_NODE_ATTRS: dict[str, tuple[str, str]] = {
     "nodes_visit": ("tree.nodes[node_id].visit", "1.5.0"),
@@ -188,7 +206,6 @@ class Tree:
             therefore dominate sibling selection by design.
         """
 
-        # tree config parameters
         self.config = config
         self._stereo_assessments = {}
         for record in config.stereo_assessments:
@@ -196,129 +213,12 @@ class Tree:
                 record
             )
 
-        # building blocks and reaction reaction_rules
-        self.reaction_rules = tuple(reaction_rules)
-        if config.stereo_mode == "off":
-            from synplan.chem.reaction.reactor import stereo_free_rule
+        self.prepare_search_inputs(reaction_rules, building_blocks, priority_rules)
 
-            self.reaction_rules = tuple(map(stereo_free_rule, self.reaction_rules))
-            priority_rules = {
-                name: list(map(stereo_free_rule, rules))
-                for name, rules in (priority_rules or {}).items()
-            }
-        if isinstance(building_blocks, Mapping):
-            if self.config.direction == "forward":
-                raise ValueError(
-                    "JSON building-block catalogues are supported only for retrosynthesis"
-                )
-            self.building_blocks = building_blocks
-            self._building_block_count = (
-                building_blocks.record_count
-                if isinstance(building_blocks, SQLiteBuildingBlockCatalogue)
-                else sum(len(bucket) for bucket in building_blocks.values())
-            )
-            self._building_block_bucket_count: int | None = len(building_blocks)
-        else:
-            # ponytail: CLI stock is already normalized, but direct Tree callers need
-            # this. Reusing prepared stock would avoid reparsing it for every target.
-            self.building_blocks = (
-                frozenset(str(smiles(s, ignore_stereo=True)) for s in building_blocks)
-                if config.stereo_mode == "off"
-                else frozenset(building_blocks)
-            )
-            self._building_block_count = len(self.building_blocks)
-            self._building_block_bucket_count = None
-        self.priority_rules: dict[str, tuple[CanonicalRetroReactor, ...]] = {
-            name: tuple(rules) for name, rules in (priority_rules or {}).items()
-        }
-        if self.config.use_priority and not self.priority_rules:
-            raise ValueError(
-                "config.use_priority=True but no priority_rules were supplied. "
-                "Pass priority_rules={'<name>': [...rules]} or set use_priority=False."
-            )
-        # Curated-rule selection is delegated to a PriorityPolicy per source.
-        self._priority_policies: dict[str, PriorityPolicy] = {
-            name: PriorityPolicy(rules) for name, rules in self.priority_rules.items()
-        }
+        self.prepare_evaluator(expansion_function, evaluation_function)
 
-        # policy and evaluation services
-        assert expansion_function is not None, "Expansion function is required"
-        # Node expansion is driven through the Policy seam.
-        self.expansion_function: Policy = expansion_function
-        prepare_rules = getattr(
-            self.expansion_function, "prepare_rule_associations", None
-        )
-        if prepare_rules is not None:
-            prepare_rules(self.reaction_rules)
+        self.initialize_search_state(target)
 
-        assert evaluation_function is not None, "Evaluation function is required"
-        self.evaluator = evaluation_function
-        rollout = getattr(self.evaluator, "rollout", None)
-
-        # A forward search only makes sense if the tree and its evaluator share a finish line. The
-        # tree stops on `building_blocks`; a rollout evaluator carries its OWN copy and rewards
-        # reaching that. Nothing couples them, so `building_blocks={target}, min_mol_size=0` on the
-        # Tree and the retro defaults on the evaluator gives a search that halts at the goal while
-        # still being scored on how close it got to stock — plausible numbers, wrong ones.
-        if self.config.direction == "forward":
-            if not self.building_blocks:
-                raise ValueError(
-                    "config.direction='forward' but building_blocks is empty; in forward mode "
-                    "it is the GOAL to reach, so an empty set can never be satisfied."
-                )
-            if rollout is not None and (
-                frozenset(rollout.building_blocks) != self.building_blocks
-                or rollout.min_mol_size != self.config.min_mol_size
-            ):
-                raise ValueError(
-                    f"config.direction='forward' requires the evaluator to score the same finish "
-                    f"line as the tree: tree has {len(self.building_blocks)} building_blocks and "
-                    f"min_mol_size={self.config.min_mol_size}, the rollout evaluator has "
-                    f"{len(frozenset(rollout.building_blocks))} and "
-                    f"min_mol_size={rollout.min_mol_size}."
-                )
-
-        if rollout is not None:
-            # Rollouts must use the same normalized stock, rules and stereo mode as the tree.
-            rollout.building_blocks = self.building_blocks
-            rollout.reaction_rules = self.reaction_rules
-            rollout.match_stereo = config.stereo_mode != "off"
-
-        # tree initialization
-        target_node = self._init_target_node(target)
-        self.nodes: dict[int, Node] = {1: target_node}
-        self.parents: dict[int, int] = {1: 0}
-        self.redundant_children: dict[int, set[int]] = {1: set()}
-        self.children: dict[int, set[int]] = {1: set()}
-        self.winning_nodes: list[int] = []
-        self.proposal_nodes: list[int] = []
-        self.stereo_diagnostics: list[dict] = []
-        self.visited_nodes: set[int] = set()
-        self.expanded_nodes: set[int] = set()
-
-        # default search parameters
-        self.init_node_value: float = self.config.init_node_value
-
-        # tree building limits
-        self.curr_iteration: int = 0
-        self.curr_tree_size: int = 2
-        self.start_time: float = 0
-        self.curr_time: float = 0
-
-        # utils
-        self._tqdm = True  # needed to disable tqdm with multiprocessing module
-
-        # other tree search algorithms
-        self.stop_at_first = config.stop_at_first
-        self.found_a_route = False
-        self.big_dict_of_all_tuples_of_precursors_to_expand_but_not_building_blocks = {}
-
-        # search statistics
-        self.stats: TreeStats = TreeStats()
-        self._expanded_molecule_keys: set[str] = set()
-        self._expanded_state_keys: set[tuple[str, ...]] = set()
-
-        # choose search algorithm (normalize key)
         algo_key = str(config.algorithm).lower()
         if algo_key not in ALGORITHMS:
             raise ValueError(
@@ -326,7 +226,6 @@ class Tree:
             )
         self.algorithm = ALGORITHMS[algo_key](self)
 
-        # forward validation
         if forward_assessor is not None and config.direction != "retro":
             raise ValueError(
                 "Forward validation currently supports retrosynthetic search only"
@@ -339,6 +238,11 @@ class Tree:
         self.assessed_routes = {}
         self.stop_reason = None
 
+        if logger.isEnabledFor(logging.DEBUG):
+            self.log_initial_stats(target, algo_key)
+
+    def log_initial_stats(self, target, algo_key):
+        config = self.config
         priority_rules_total = sum(len(rules) for rules in self.priority_rules.values())
         logger.debug(
             f"Tree init: target={str(target)[:50]}, "
@@ -357,6 +261,121 @@ class Tree:
             f"search_strategy={config.search_strategy}, "
             f"normalize_scores={config.normalize_scores}, "
         )
+
+    def initialize_search_state(self, target):
+        """Initialize the node graph, iteration state and search statistics."""
+        target_node = self._init_target_node(target)
+        self.nodes: dict[int, Node] = {1: target_node}
+        self.parents: dict[int, int] = {1: 0}
+        self.redundant_children: dict[int, set[int]] = {1: set()}
+        self.children: dict[int, set[int]] = {1: set()}
+        self.winning_nodes: list[int] = []
+        self.proposal_nodes: list[int] = []
+        self.stereo_diagnostics: list[dict] = []
+        self.visited_nodes: set[int] = set()
+        self.expanded_nodes: set[int] = set()
+
+        self.init_node_value: float = self.config.init_node_value
+        self.curr_iteration: int = 0
+        self.curr_tree_size: int = 2
+        self.start_time: float = 0
+        self.curr_time: float = 0
+
+        self._tqdm = True  # needed to disable tqdm with multiprocessing module
+
+        self.stop_at_first = self.config.stop_at_first
+        self.found_a_route = False
+        self.big_dict_of_all_tuples_of_precursors_to_expand_but_not_building_blocks = {}
+
+        self.stats: TreeStats = TreeStats()
+        self._expanded_molecule_keys: set[str] = set()
+        self._expanded_state_keys: set[tuple[str, ...]] = set()
+
+    def prepare_search_inputs(self, reaction_rules, building_blocks, priority_rules):
+        """Normalize the rules and stock used by the search."""
+        self.reaction_rules = tuple(reaction_rules)
+        if self.config.stereo_mode == "off":
+            self.reaction_rules = tuple(map(stereo_free_rule, self.reaction_rules))
+            priority_rules = {
+                name: list(map(stereo_free_rule, rules))
+                for name, rules in (priority_rules or {}).items()
+            }
+        self.prepare_stock(building_blocks)
+        self.priority_rules: dict[str, tuple[CanonicalRetroReactor, ...]] = {
+            name: tuple(rules) for name, rules in (priority_rules or {}).items()
+        }
+        if self.config.use_priority and not self.priority_rules:
+            raise ValueError(
+                "config.use_priority=True but no priority_rules were supplied. "
+                "Pass priority_rules={'<name>': [...rules]} or set use_priority=False."
+            )
+        self._priority_policies: dict[str, PriorityPolicy] = {
+            name: PriorityPolicy(rules) for name, rules in self.priority_rules.items()
+        }
+
+    def prepare_stock(self, building_blocks):
+        """Normalize raw stock or retain the provided stereo-aware catalogue."""
+        if isinstance(building_blocks, Mapping):
+            if self.config.direction == "forward":
+                raise ValueError(
+                    "JSON building-block catalogues are supported only for retrosynthesis"
+                )
+            self.building_blocks = building_blocks
+            self._building_block_count = (
+                building_blocks.record_count
+                if isinstance(building_blocks, SQLiteBuildingBlockCatalogue)
+                else sum(len(bucket) for bucket in building_blocks.values())
+            )
+            self._building_block_bucket_count: int | None = len(building_blocks)
+        else:
+            # ponytail: CLI stock is already normalized, but direct Tree callers need
+            # this. Reusing prepared stock would avoid reparsing it for every target.
+            self.building_blocks = (
+                frozenset(str(smiles(s, ignore_stereo=True)) for s in building_blocks)
+                if self.config.stereo_mode == "off"
+                else frozenset(building_blocks)
+            )
+            self._building_block_count = len(self.building_blocks)
+            self._building_block_bucket_count = None
+
+    def prepare_evaluator(self, expansion_function, evaluation_function):
+        """Align the policy and rollout services with the search inputs."""
+        assert expansion_function is not None, "Expansion function is required"
+        self.expansion_function: Policy = expansion_function
+        prepare_rules = getattr(
+            self.expansion_function, "prepare_rule_associations", None
+        )
+        if prepare_rules is not None:
+            prepare_rules(self.reaction_rules)
+
+        assert evaluation_function is not None, "Evaluation function is required"
+        self.evaluator = evaluation_function
+        rollout = getattr(self.evaluator, "rollout", None)
+
+        # Forward search and rollout scoring must share a finish line.
+        if self.config.direction == "forward" and not self.building_blocks:
+            raise ValueError(
+                "config.direction='forward' but building_blocks is empty; in forward mode "
+                "it is the GOAL to reach, so an empty set can never be satisfied."
+            )
+        if rollout is None:
+            return
+        if self.config.direction == "forward" and (
+            (frozenset(rollout.building_blocks), rollout.min_mol_size)
+            != (self.building_blocks, self.config.min_mol_size)
+        ):
+            raise ValueError(
+                f"config.direction='forward' requires the evaluator to score the same finish "
+                f"line as the tree: tree has {len(self.building_blocks)} building_blocks and "
+                f"min_mol_size={self.config.min_mol_size}, the rollout evaluator has "
+                f"{len(frozenset(rollout.building_blocks))} and "
+                f"min_mol_size={rollout.min_mol_size}."
+            )
+
+        # Rollouts use the same normalized stock, rules and stereo mode as the tree.
+        rollout.building_blocks = self.building_blocks
+        rollout.reaction_rules = self.reaction_rules
+        rollout.match_stereo = self.config.stereo_mode != "off"
 
     def __len__(self) -> int:
         """Returns the current size (the number of nodes) in the tree."""
@@ -537,50 +556,17 @@ class Tree:
             if self.forward_assessor is not None and self.time_limit_reached():
                 break
             self._increment_rule_stats(candidate.rule_source, tried=1)
-            rule_produced = False
-            mode = (
-                candidate.rule_source != POLICY_SOURCE_NAME
-                and self.config.priority_rule_multiapplication
-            )
-            if mode == "auto" and self.config.direction != "retro":
-                mode = False
-            diagnostics = []
-            for products, count in apply_reaction_rule(
-                curr_node.curr_precursor.molecule,
-                candidate.rule,
-                top_reactions_num=self.config.max_reaction_outcomes,
-                multirule=mode,
-                rm_dup=mode is True,
-                max_mapping_work=self.config.max_mapping_work,
-                diagnostics=diagnostics,
-                with_counts=True,
-            ):
-                if self._add_child_if_new(
-                    context, products, candidate, rma_applications=count
-                ):
-                    rule_produced = True
-                    expanded = True
-            for diagnostic in diagnostics:
-                self.stereo_diagnostics.append(
-                    {
-                        "node": node_id,
-                        "rule_key": self._make_rule_key(
-                            candidate.rule_source, candidate.rule_id
-                        ),
-                        **diagnostic,
-                    }
-                )
-                self.stats.stereo_incomplete_assessments += 1
-
+            rule_produced = self.expand_rule(context, candidate)
+            expanded |= rule_produced
             if rule_produced:
                 self._increment_rule_stats(candidate.rule_source, succeeded=1)
 
-        # update statistics
-        for diagnostic in curr_node.curr_precursor.molecule.meta.pop(
-            "query_assessment_diagnostics", ()
-        ):
-            self.stereo_diagnostics.append({"node": node_id, **diagnostic})
-            self.stats.stereo_incomplete_assessments += 1
+        self.record_stereo_diagnostics(
+            curr_node.curr_precursor.molecule.meta.pop(
+                "query_assessment_diagnostics", ()
+            ),
+            node=node_id,
+        )
         self.stats.expansion_calls += 1
         if expanded:
             self.stats.expansion_successes += 1
@@ -592,6 +578,42 @@ class Tree:
         if not expanded and node_id == 1:
             self.stop_reason = self.stop_reason or "exhausted"
             raise StopIteration("\nThe target molecule was not expanded.")
+
+    def expand_rule(self, context, candidate):
+        """Apply one rule and collect diagnostics for all generated outcomes."""
+        rule_produced = False
+        mode = (
+            candidate.rule_source != POLICY_SOURCE_NAME
+            and self.config.priority_rule_multiapplication
+        )
+        if mode == "auto" and self.config.direction != "retro":
+            mode = False
+        diagnostics = []
+        for products, count in apply_reaction_rule(
+            context.parent.curr_precursor.molecule,
+            candidate.rule,
+            top_reactions_num=self.config.max_reaction_outcomes,
+            multirule=mode,
+            rm_dup=mode is True,
+            max_mapping_work=self.config.max_mapping_work,
+            diagnostics=diagnostics,
+            with_counts=True,
+        ):
+            rule_produced |= self._add_child_if_new(
+                context, products, candidate, rma_applications=count
+            )
+        self.record_stereo_diagnostics(
+            diagnostics,
+            node=context.node_id,
+            rule_key=self._make_rule_key(candidate.rule_source, candidate.rule_id),
+        )
+
+        return rule_produced
+
+    def record_stereo_diagnostics(self, diagnostics, **context):
+        for diagnostic in diagnostics:
+            self.stereo_diagnostics.append({**context, **diagnostic})
+            self.stats.stereo_incomplete_assessments += 1
 
     def _iter_rules(self, curr_node: Node):
         """Yield reaction rules from each enabled source for the current node.
@@ -609,37 +631,49 @@ class Tree:
         policy rules are *additive*, not gated: both run on every node.
         """
 
-        if self.config.use_priority and self._priority_policies:
-            for source_name, policy in self._priority_policies.items():
-                for prob, rule, rule_id in policy.predict_reaction_rules(
-                    curr_node.curr_precursor, self.reaction_rules
-                ):
-                    yield _RuleCandidate(
-                        probability=prob,
-                        rule=rule,
-                        rule_id=rule_id,
-                        rule_source=source_name,
-                        policy_rank=None,
-                    )
-
-        policy_top_rules = getattr(self.expansion_function, "top_rules", None)
-        if policy_top_rules is not None:
-            policy_top_rules = int(policy_top_rules)
-        for policy_rank, (prob, rule, rule_id) in enumerate(
-            self.expansion_function.predict_reaction_rules(
-                curr_node.curr_precursor, self.reaction_rules
-            ),
-            start=1,
-        ):
-            if policy_top_rules is not None and policy_rank > policy_top_rules:
-                break
-            yield _RuleCandidate(
-                probability=prob,
-                rule=rule,
-                rule_id=rule_id,
-                rule_source=POLICY_SOURCE_NAME,
-                policy_rank=policy_rank,
+        sources = []
+        if self.config.use_priority:
+            sources.extend(
+                (name, policy, False)
+                for name, policy in self._priority_policies.items()
             )
+        sources.append((POLICY_SOURCE_NAME, self.expansion_function, True))
+        for source_name, policy, is_policy in sources:
+            limit = getattr(policy, "top_rules", None) if is_policy else None
+            if limit is not None:
+                limit = int(limit)
+            predictions = policy.predict_reaction_rules(
+                curr_node.curr_precursor, self.reaction_rules
+            )
+            for rank, (prob, rule, rule_id) in enumerate(predictions, start=1):
+                if limit is not None and rank > limit:
+                    break
+                yield _RuleCandidate(
+                    probability=prob,
+                    rule=rule,
+                    rule_id=rule_id,
+                    rule_source=source_name,
+                    policy_rank=rank if is_policy else None,
+                )
+
+    def route_max_atom_id(self, node_id: int) -> int:
+        """Include sibling fragments when reserving atom IDs on this path."""
+        return max(
+            max(p.molecule)
+            for ancestor in self.route_node_ids(node_id)
+            for p in self.nodes[ancestor].new_precursors
+        )
+
+    def accepts_stereo_outcome(self, assessed) -> bool:
+        """Count incompatible and unresolved candidates before search pruning."""
+        if assessed is None:
+            self.stats.stereo_incompatible_outcomes += 1
+            return False
+        assessment, _ = assessed
+        if assessment["obligations"]:
+            self.stats.stereo_unresolved_outcomes += 1
+            return self.config.stereo_mode != "strict"
+        return True
 
     def _add_child_if_new(
         self,
@@ -654,77 +688,31 @@ class Tree:
         node_id = context.node_id
         curr_node = context.parent
         prev_precursor = context.previous_precursors
-        tmp_products = context.seen_products
-        prob = candidate.probability
-        rule_id = candidate.rule_id
-        policy_rank = candidate.policy_rank
-        rule_source = candidate.rule_source
-
-        products = [m.copy() for m in products]
-        if rma_applications is not None:
-            # A local patch allocates above the current fragment's largest ID.
-            # Its siblings can already own those numbers, even for the same element.
-            last_id = max(
-                max(p.molecule)
-                for ancestor in self.route_node_ids(node_id)
-                for p in self.nodes[ancestor].new_precursors
-            )
-            added = set(products[0]).difference(curr_node.curr_precursor.molecule)
-            if added and min(added) <= last_id:
-                mapping = {n: last_id + i for i, n in enumerate(sorted(added), 1)}
-                products[0].remap(mapping)
-        if self.config.stereo_mode == "off":
-            for molecule in products:
-                molecule.clean_stereo()
-        assessment = assess_inheritance(curr_node.curr_precursor.molecule, products)
-        if self.config.direction == "forward" and any(
-            has_stereo(m) for m in (curr_node.curr_precursor.molecule, *products)
-        ):
-            assessment["obligations"].append(
-                {
-                    "reason": "forward_stereo_not_assessed",
-                    "detail": "Stereo route fulfillment currently supports retrosynthetic search.",
-                }
-            )
-        from synplan.chem.stereo_evidence import (
-            apply_chemistry_assessment,
-            assess_chemistry_records,
-            reaction_context,
+        molecule = curr_node.curr_precursor.molecule
+        keep_stereo = self.config.stereo_mode != "off"
+        products = prepare_products(
+            molecule,
+            products,
+            keep_stereo=keep_stereo,
+            last_atom_id=self.route_max_atom_id(node_id)
+            if rma_applications is not None
+            else None,
         )
-
-        evidence, decision = (), "unreviewed"
-        if self._stereo_assessments and self.config.stereo_mode != "off":
-            forward = Reaction(products, [curr_node.curr_precursor.molecule])
-            evidence_context = reaction_context(forward)
-            evidence = self._stereo_assessments.get(evidence_context, ())
-            decision = apply_chemistry_assessment(
-                assessment, assess_chemistry_records(evidence, evidence_context)
-            )
-        if decision == "rejected":
-            self.stats.stereo_incompatible_outcomes += 1
+        assessed = assess_product_stereo(
+            molecule,
+            products,
+            direction=self.config.direction,
+            assessments=self._stereo_assessments if keep_stereo else None,
+        )
+        if not self.accepts_stereo_outcome(assessed):
             return False
-        if decision == "conflicting":
-            assessment["obligations"].append(
-                {
-                    "reason": "conflicting_chemistry_assessments",
-                    "detail": "Recorded assessments disagree for this exact context.",
-                }
-            )
-        if any(
-            o["reason"] == "configuration_contradicted"
-            for o in assessment["obligations"]
-        ):
-            self.stats.stereo_incompatible_outcomes += 1
-            return False
-        if assessment["obligations"]:
-            self.stats.stereo_unresolved_outcomes += 1
-            if self.config.stereo_mode == "strict":
-                return False
+        assessment, evidence = assessed
+        rule_key = self._make_rule_key(candidate.rule_source, candidate.rule_id)
         obligations = curr_node.stereo_obligations.extend(
             {
                 **o,
                 "tree_node_id": self.curr_tree_size,
-                "rule_key": self._make_rule_key(rule_source, rule_id),
+                "rule_key": rule_key,
             }
             for o in assessment["obligations"]
         )
@@ -732,127 +720,37 @@ class Tree:
         # Identical precursors can arise from different stereo operations or
         # evidence. Keep those alternatives and their provenance distinct.
         if obligations or assessment["events"]:
-            product_key = (product_key, self._make_rule_key(rule_source, rule_id))
-        if not products or product_key in tmp_products:
+            product_key = (product_key, rule_key)
+        if not products or product_key in context.seen_products:
             return False
 
-        rule_key = self._make_rule_key(rule_source, rule_id)
-        for molecule in products:
-            molecule.meta["reactor_id"] = rule_id
-            molecule.meta["rule_source"] = rule_source
-            molecule.meta["rule_key"] = rule_key
-            molecule.meta["policy_rank"] = policy_rank
-
-        # ``apply_reaction_rule`` already validated + canonicalized each
-        # product in a single kekule pass; skip the redundant copy here.
-        new_precursor = tuple(Precursor(mol, canonicalize=False) for mol in products)
-        # Multiply prob by the number of qualifying fragments so that
-        # disconnections producing more usable precursors are preferred. Note:
-        # priority rules enter here with prob=1.0, so a priority disconnect
-        # producing N qualifying fragments is recorded with prior N — this is
-        # the intentional mechanism that lets curated priority rules outrank
-        # policy rules during UCB sibling selection.
-        scaled_prob = prob * len(
-            [mol for mol in products if len(mol) > self.config.min_mol_size]
-        )
+        new_precursor = candidate.precursors(products, rule_key)
+        scaled_prob = candidate.prior(products, self.config.min_mol_size)
 
         if not set(prev_precursor).isdisjoint(new_precursor):
             return False
 
-        forward_prediction = None
-        if self.forward_assessor is not None:
-            if self.time_limit_reached():
-                return False
-            from .forward import ForwardValidationError
-
-            try:
-                forward_prediction = self.forward_assessor.assess_reactions(
-                    [products], [curr_node.curr_precursor.molecule]
-                )[0]
-            except Exception as error:
-                raise ForwardValidationError(
-                    f"Forward validation failed: {error}"
-                ) from error
-            stats = self.forward_assessor.last_stats
-            for key in (
-                "cache_hits",
-                "cache_misses",
-                "model_predictions",
-                "inference_seconds",
-            ):
-                self.forward_stats[key] = self.forward_stats.get(key, 0) + stats[key]
-            self._forward_inputs.update(self.forward_assessor.last_inputs)
-            self.forward_stats["unique_inputs"] = len(self._forward_inputs)
-            self.forward_stats["candidate_checks"] = (
-                self.forward_stats.get("candidate_checks", 0) + 1
-            )
-            outcome = (
-                "assumed_passes"
-                if len(products) == 1
-                else "rejections"
-                if forward_prediction["alert"]
-                else "model_passes"
-            )
-            self.forward_stats[outcome] = self.forward_stats.get(outcome, 0) + 1
-            if forward_prediction["alert"]:
-                return False
-
-        precursors_to_expand = (
-            *curr_node.next_precursor,
-            *(
-                x
-                for x in new_precursor
-                if not x.is_building_block(
-                    self.building_blocks,
-                    self.config.min_mol_size,
-                    match_stereo=self.config.stereo_mode != "off",
-                )
-            ),
+        accepted, forward_prediction = assess_forward_candidate(
+            self, molecule, products
         )
+        if not accepted:
+            return False
 
-        # Pruning must retain path obligations and stereo operation provenance.
-        for precursor in new_precursor:
-            for diagnostic in precursor.stock_diagnostics:
-                self.stereo_diagnostics.append(
-                    {
-                        "node": node_id,
-                        "rule_key": rule_key,
-                        "molecule": str(precursor),
-                        **diagnostic,
-                    }
-                )
-                self.stats.stereo_incomplete_assessments += 1
-        # State comparison is linear in explicitly stored records, never in all
-        # possible stereoisomer assignments.
-        history = curr_node.stereo_history
-        if assessment["events"] or evidence:
-            local = {
-                "products": [str(p) for p in new_precursor],
-                "rule": rule_key,
-                "events": assessment["events"],
-                "evidence": evidence,
-                "stock": [p.selected_stock for p in new_precursor],
-            }
-            history = sha256(
-                (history + json.dumps(local, sort_keys=True)).encode()
-            ).hexdigest()
+        precursors_to_expand, history = self.candidate_stock_state(
+            context,
+            new_precursor,
+            assessment,
+            evidence,
+            rule_key,
+        )
         pruning_key = (precursors_to_expand, obligations.key, history)
         if self.config.enable_pruning:
-            if (
-                precursors_to_expand != ()
-                and pruning_key
-                in self.big_dict_of_all_tuples_of_precursors_to_expand_but_not_building_blocks
-            ):
-                existing_id = self.big_dict_of_all_tuples_of_precursors_to_expand_but_not_building_blocks[
-                    pruning_key
-                ]
-                self.redundant_children[node_id].add(existing_id)
-                tmp_products.add(product_key)
+            seen = self.big_dict_of_all_tuples_of_precursors_to_expand_but_not_building_blocks
+            if precursors_to_expand and pruning_key in seen:
+                self.redundant_children[node_id].add(seen[pruning_key])
+                context.seen_products.add(product_key)
                 return True
-
-            self.big_dict_of_all_tuples_of_precursors_to_expand_but_not_building_blocks[
-                pruning_key
-            ] = self.curr_tree_size
+            seen[pruning_key] = self.curr_tree_size
 
         child_node = Node(
             precursors_to_expand=precursors_to_expand,
@@ -872,13 +770,56 @@ class Tree:
             node_id=node_id,
             new_node=child_node,
             policy_prob=scaled_prob,
-            rule_id=rule_id,
-            policy_rank=policy_rank,
-            rule_source=rule_source,
-            policy_probability=prob if rule_source == POLICY_SOURCE_NAME else None,
+            rule_id=candidate.rule_id,
+            policy_rank=candidate.policy_rank,
+            rule_source=candidate.rule_source,
+            policy_probability=candidate.probability
+            if candidate.rule_source == POLICY_SOURCE_NAME
+            else None,
         )
-        tmp_products.add(product_key)
+        context.seen_products.add(product_key)
         return True
+
+    def candidate_stock_state(
+        self, context, new_precursor, assessment, evidence, rule_key
+    ):
+        """Describe the pending stock state and cumulative stereo provenance."""
+        precursors_to_expand = (
+            *context.parent.next_precursor,
+            *(
+                x
+                for x in new_precursor
+                if not x.is_building_block(
+                    self.building_blocks,
+                    self.config.min_mol_size,
+                    match_stereo=self.config.stereo_mode != "off",
+                )
+            ),
+        )
+
+        # Pruning must retain path obligations and stereo operation provenance.
+        for precursor in new_precursor:
+            self.record_stereo_diagnostics(
+                precursor.stock_diagnostics,
+                node=context.node_id,
+                rule_key=rule_key,
+                molecule=str(precursor),
+            )
+        # State comparison is linear in explicitly stored records, never in all
+        # possible stereoisomer assignments.
+        history = context.parent.stereo_history
+        if assessment["events"] or evidence:
+            local = {
+                "products": [str(p) for p in new_precursor],
+                "rule": rule_key,
+                "events": assessment["events"],
+                "evidence": evidence,
+                "stock": [p.selected_stock for p in new_precursor],
+            }
+            history = sha256(
+                (history + json.dumps(local, sort_keys=True)).encode()
+            ).hexdigest()
+        return precursors_to_expand, history
 
     def _increment_rule_stats(
         self, rule_source: str, tried: int = 0, succeeded: int = 0
@@ -966,8 +907,8 @@ class Tree:
         self.curr_tree_size += 1
         if new_node.is_terminal():
             self.audit_terminal_stereo(new_node_id)
-        if new_node.is_terminal() and not new_node.is_solved():
-            self.proposal_nodes.append(new_node_id)
+            if new_node.is_terminal() and not new_node.is_solved():
+                self.proposal_nodes.append(new_node_id)
 
         if self.config.search_strategy == "evaluation_first":
             node_value = self._get_node_value(new_node_id)
@@ -979,27 +920,40 @@ class Tree:
 
     def audit_terminal_stereo(self, node_id):
         """Whole-route verification precedes any winning-node flag or reward."""
-        from synplan.chem.building_blocks.stereo import catalogue_from_smiles_stock
-        from synplan.chem.mapping import MappingBudgetExceeded, mapping_budget
-        from synplan.chem.reaction.routes.stereo import audit_stereo_inheritance
-        from synplan.chem.stereo_evidence import route_stereo_summary
-
         node = self.nodes[node_id]
         try:
             route = Route.from_tree(self, node_id)
         except ValueError as error:
             node.stereo_obligations = node.stereo_obligations.extend(
-                (
-                    {
-                        "reason": "mapping_or_representation_unresolved",
-                        "detail": str(error),
-                    },
-                )
+                (self.mapping_obligation(error),)
             )
             return
         if self.config.stereo_mode == "off":
             node.stereo_summary = route.stereo
             return
+        route, audit = self.reconstruct_terminal_stereo(node, route)
+        node.stereo_summary = route_stereo_summary(
+            route,
+            original_target=self.original_target,
+            status=node.stereo_status,
+            obligations=node.stereo_obligations,
+            audit=audit.to_dict() if audit else None,
+        )
+        if any(step.reaction.meta.get("stereo_evidence") for step in route.steps):
+            node.stereo_summary["selectivity_evidence_status"] = (
+                "scoped_chemist_assessment_present"
+            )
+            if node.is_solved():
+                node.stereo_summary["basis"] = (
+                    "reviewed_transformations_and_inherited_stock"
+                )
+
+    def reconstruct_terminal_stereo(self, node, route):
+        """Try to resolve a route's mapped stereo inheritance within the work budget."""
+        from synplan.chem.building_blocks.stereo import catalogue_from_smiles_stock
+        from synplan.chem.mapping import MappingBudgetExceeded, mapping_budget
+        from synplan.chem.reaction.routes.stereo import audit_stereo_inheritance
+
         audit = None
         carries_stereo = any(
             has_stereo(mol)
@@ -1029,28 +983,13 @@ class Tree:
                     node.stereo_obligations = StereoObligations().extend(audit.issues)
             except (MappingBudgetExceeded, ValueError, KeyError) as error:
                 node.stereo_obligations = StereoObligations().extend(
-                    (
-                        {
-                            "reason": "mapping_or_representation_unresolved",
-                            "detail": str(error),
-                        },
-                    )
+                    (self.mapping_obligation(error),)
                 )
-        node.stereo_summary = route_stereo_summary(
-            route,
-            original_target=self.original_target,
-            status=node.stereo_status,
-            obligations=node.stereo_obligations,
-            audit=audit.to_dict() if audit else None,
-        )
-        if any(step.reaction.meta.get("stereo_evidence") for step in route.steps):
-            node.stereo_summary["selectivity_evidence_status"] = (
-                "scoped_chemist_assessment_present"
-            )
-            if node.is_solved():
-                node.stereo_summary["basis"] = (
-                    "reviewed_transformations_and_inherited_stock"
-                )
+        return route, audit
+
+    @staticmethod
+    def mapping_obligation(error):
+        return {"reason": "mapping_or_representation_unresolved", "detail": str(error)}
 
     def _get_node_value(self, node_id: int) -> float:
         """Calculates the value for the given node (for example with rollout or value
@@ -1248,20 +1187,13 @@ class Tree:
             node_visit = self.nodes[current_node_id].visit
 
             visited_nodes.add(current_node_id)
-            if self.children[current_node_id]:
-                # Nodes
-                children = [
-                    child
-                    for child in list(self.children[current_node_id])
-                    if self.nodes[child].visit >= visits_threshold
-                ]
-                children_strings = [newick_render_node(child) for child in children]
-                children_strings = ",".join(children_strings)
-                if children_strings:
-                    return f"({children_strings}){current_node_id}:{node_visit}"
-                # leafs within threshold
-                return f"{current_node_id}:{node_visit}"
-
+            children_strings = ",".join(
+                newick_render_node(child)
+                for child in list(self.children[current_node_id])
+                if self.nodes[child].visit >= visits_threshold
+            )
+            if children_strings:
+                return f"({children_strings}){current_node_id}:{node_visit}"
             return f"{current_node_id}:{node_visit}"
 
         newick_string = newick_render_node(root_node_id) + ";"
@@ -1297,9 +1229,7 @@ class Tree:
         results = []
         for win_id in self.winning_nodes:
             steps = []
-            nid = win_id
-            while nid and nid != 1:
-                parent_id = self.parents[nid]
+            for parent_id, nid in pairwise(self.route_node_ids(win_id)):
                 node = self.nodes[nid]
                 rule_id = node.rule_id
                 prob = node.prob
@@ -1324,12 +1254,11 @@ class Tree:
                         "rank": rank,
                     }
                 )
-                nid = parent_id
 
             results.append(
                 {
                     "winning_node_id": win_id,
-                    "steps": list(reversed(steps)),
+                    "steps": steps,
                 }
             )
         return results
@@ -1415,6 +1344,26 @@ class Tree:
             "steps": steps,
         }
 
+    def winning_stats(self):
+        """Use the ranked paths once for all route-level aggregates."""
+        routes = self.winning_rule_ranks()
+        paths = [route["steps"] for route in routes]
+        ranks = [step["rank"] for steps in paths for step in steps]
+        priority = sum(
+            any(step["rule_source"] not in (None, POLICY_SOURCE_NAME) for step in steps)
+            for steps in paths
+        )
+        best = max((self.route_score(nid) for nid in self.winning_nodes), default=None)
+        return {
+            "solved_root_disconnections": len(
+                {steps[0]["node_id"] for steps in paths if steps}
+            ),
+            "n_routes_with_priority": priority,
+            "fraction_routes_with_priority": priority / len(routes) if routes else 0.0,
+            "best_route_score": round(best, 6) if best is not None else None,
+            "mean_winning_rule_rank": round(fmean(ranks), 2) if ranks else None,
+        }
+
     def to_stats_dict(self) -> dict:
         """Return a flat dict with all tree statistics for CSV/JSON export.
 
@@ -1424,45 +1373,10 @@ class Tree:
         all_children_counts = [
             len(self.children.get(nid, set())) for nid in self.expanded_nodes
         ]
-        max_bf = max(all_children_counts) if all_children_counts else 0
-        mean_bf = (
-            round(sum(all_children_counts) / len(all_children_counts), 2)
-            if all_children_counts
-            else 0.0
-        )
+        max_bf = max(all_children_counts, default=0)
+        mean_bf = round(fmean(all_children_counts), 2) if all_children_counts else 0.0
 
-        # Best route info
-        best_score = None
-        mean_winning_rank = None
-        if self.winning_nodes:
-            best_score = round(
-                max(self.route_score(nid) for nid in self.winning_nodes), 6
-            )
-            ranks_info = self.winning_rule_ranks()
-            all_ranks = [
-                step["rank"] for route in ranks_info for step in route["steps"]
-            ]
-            if all_ranks:
-                mean_winning_rank = round(sum(all_ranks) / len(all_ranks), 2)
-
-        # A "priority" step is any step whose rule_source is not the policy
-        # bucket. With multi-source priority sets, each set's name lives in
-        # rule_source; this check folds them together for the aggregate.
-        n_routes_with_priority = 0
-        for route_id in self.winning_nodes:
-            nid = route_id
-            while nid and nid != 1:
-                src = self.nodes[nid].rule_source
-                if src is not None and src != POLICY_SOURCE_NAME:
-                    n_routes_with_priority += 1
-                    break
-                nid = self.parents[nid]
-        fraction_routes_with_priority = (
-            n_routes_with_priority / len(self.winning_nodes)
-            if self.winning_nodes
-            else 0.0
-        )
-
+        winning = self.winning_stats()
         per_priority_source = {
             name: {"tried": counters.tried, "succeeded": counters.succeeded}
             for name, counters in self.stats.per_priority_source.items()
@@ -1473,9 +1387,7 @@ class Tree:
             "num_routes": len(self.winning_nodes),
             "num_nodes": len(self),
             "num_iter": self.curr_iteration,
-            "tree_depth": (
-                max(n.depth for n in self.nodes.values()) if self.nodes else 0
-            ),
+            "tree_depth": max((n.depth for n in self.nodes.values()), default=0),
             "search_time": round(self.curr_time, 1),
             "stop_reason": self.stop_reason,
             "forward_statistics": dict(self.forward_stats),
@@ -1490,13 +1402,7 @@ class Tree:
             "unique_expanded_states": len(self._expanded_state_keys),
             "iterations_without_expansion": self.stats.iterations_without_expansion,
             "root_disconnections": len(self.children[1]),
-            "solved_root_disconnections": len(
-                {
-                    self.route_node_ids(node_id)[1]
-                    for node_id in self.winning_nodes
-                    if node_id != 1
-                }
-            ),
+            "solved_root_disconnections": winning["solved_root_disconnections"],
             "expansion_successes": self.stats.expansion_successes,
             "total_rules_tried": self.stats.total_rules_tried,
             "total_rules_succeeded": self.stats.total_rules_succeeded,
@@ -1508,8 +1414,8 @@ class Tree:
             "priority_rules_tried": self.stats.priority_rules_tried,
             "priority_rules_succeeded": self.stats.priority_rules_succeeded,
             "per_priority_source": per_priority_source,
-            "n_routes_with_priority": n_routes_with_priority,
-            "fraction_routes_with_priority": fraction_routes_with_priority,
+            "n_routes_with_priority": winning["n_routes_with_priority"],
+            "fraction_routes_with_priority": winning["fraction_routes_with_priority"],
             # Search dynamics
             "first_solution_iteration": self.stats.first_solution_iteration,
             "first_solution_time": self.stats.first_solution_time,
@@ -1517,8 +1423,8 @@ class Tree:
             "max_branching_factor": max_bf,
             "mean_branching_factor": mean_bf,
             # Route quality
-            "best_route_score": best_score,
-            "mean_winning_rule_rank": mean_winning_rank,
+            "best_route_score": winning["best_route_score"],
+            "mean_winning_rule_rank": winning["mean_winning_rule_rank"],
         }
 
     def __getattr__(self, name: str):

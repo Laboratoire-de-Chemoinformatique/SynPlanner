@@ -8,15 +8,22 @@ import json
 from copy import deepcopy
 from hashlib import sha256
 
-from synplan.chem.stereo import REVIEWABLE_STEREO_REASONS, UNASSESSED_STEREO_REASONS
+from chython.containers import ReactionContainer
+
+from synplan.chem.stereo import (
+    REVIEWABLE_STEREO_REASONS,
+    UNASSESSED_STEREO_REASONS,
+    assess_inheritance,
+    has_stereo,
+)
 
 
 def reaction_context(reaction) -> str:
     """Versioned dependency key; substrate, products, agents and procedure matter."""
     payload = {
-        "reactants": sorted(str(m) for m in reaction.reactants),
-        "products": sorted(str(m) for m in reaction.products),
-        "agents": sorted(str(m) for m in reaction.reagents),
+        "reactants": sorted(map(str, reaction.reactants)),
+        "products": sorted(map(str, reaction.products)),
+        "agents": sorted(map(str, reaction.reagents)),
         "conditions": reaction.meta.get("conditions"),
         "procedure": reaction.meta.get("procedure"),
         "materials": reaction.meta.get("materials"),
@@ -46,7 +53,7 @@ def attach_stereo_evidence(
         raise ValueError("stereo evidence requires a source")
     if assessment not in {"unreviewed", "accepted", "rejected"}:
         raise ValueError("assessment must be unreviewed, accepted or rejected")
-    if assessment != "unreviewed" and (not reviewer or not reason):
+    if assessment != "unreviewed" and not all((reviewer, reason)):
         raise ValueError("a scoped chemistry assessment requires reviewer and reason")
     record = {
         "schema": 1,
@@ -90,15 +97,12 @@ def assess_chemistry_records(records, context) -> str:
         r.get("assessment")
         for r in records
         if r.get("context") == context
-        and r.get("reviewer")
-        and r.get("reason")
-        and r.get("source")
+        and all((r.get("reviewer"), r.get("reason"), r.get("source")))
     }
-    if "accepted" in decisions and "rejected" in decisions:
+    decisions.intersection_update({"accepted", "rejected"})
+    if len(decisions) > 1:
         return "conflicting"
-    if "rejected" in decisions:
-        return "rejected"
-    return "accepted" if "accepted" in decisions else "unreviewed"
+    return next(iter(decisions), "unreviewed")
 
 
 def apply_chemistry_assessment(assessment, decision):
@@ -115,6 +119,81 @@ def apply_chemistry_assessment(assessment, decision):
                     event="reviewed_transformation", basis="scoped_chemist_assessment"
                 )
     return decision
+
+
+def product_evidence(molecule, products, assessments):
+    """Match the exact forward reaction context of a retrosynthetic step."""
+    if not assessments:
+        return (), "unreviewed"
+    context = reaction_context(ReactionContainer(products, [molecule]))
+    evidence = assessments.get(context, ())
+    return evidence, assess_chemistry_records(evidence, context)
+
+
+def assess_product_stereo(molecule, products, *, direction="retro", assessments=None):
+    """Apply mapped inheritance and scoped evidence to owned product copies.
+
+    Return the assessment and matching records, or None for a contradiction
+    or explicit rejection. The caller decides how to handle unresolved stereo.
+    """
+    assessment = assess_inheritance(molecule, products)
+    obligations = assessment["obligations"]
+    if direction == "forward" and any(map(has_stereo, (molecule, *products))):
+        obligations.append(
+            {
+                "reason": "forward_stereo_not_assessed",
+                "detail": "Stereo route fulfillment currently supports retrosynthetic search.",
+            }
+        )
+    if any(o["reason"] == "configuration_contradicted" for o in obligations):
+        return None
+    evidence, decision = product_evidence(molecule, products, assessments)
+    if decision == "rejected":
+        return None
+    if decision == "conflicting":
+        obligations.append(
+            {
+                "reason": "conflicting_chemistry_assessments",
+                "detail": "Recorded assessments disagree for this exact context.",
+            }
+        )
+    apply_chemistry_assessment(assessment, decision)
+    return assessment, evidence
+
+
+def remaining_obligations(obligations, step_index, origin):
+    """Discharge only reviewable obligations for this step or its recorded node."""
+    node_id = getattr(origin, "tree_node_id", None)
+    for obligation in obligations:
+        matches = obligation.get("step") == step_index or (
+            node_id is not None and obligation.get("tree_node_id") == node_id
+        )
+        if not matches or obligation["reason"] not in REVIEWABLE_STEREO_REASONS:
+            yield obligation
+
+
+def reviewed_stereo_status(remaining, connectivity_solved):
+    if not remaining:
+        return "fulfilled" if connectivity_solved else "pending"
+    if any(o["reason"] in UNASSESSED_STEREO_REASONS for o in remaining):
+        return "could_not_be_assessed"
+    return "strategy_needed"
+
+
+def audit_reviewed_route(route, catalogue=None):
+    """Check stock and recorded mappings after review clears the last obligation."""
+    from synplan.chem.building_blocks.stereo import catalogue_from_selected_stock
+    from synplan.chem.reaction.routes.stereo import audit_stereo_inheritance
+
+    if catalogue is None:
+        catalogue = catalogue_from_selected_stock(route.leaves())
+    return audit_stereo_inheritance(
+        route,
+        route.target,
+        catalogue,
+        allow_unconstrained_target=True,
+        mapping_sources={i: "recorded_route_mapping" for i in range(len(route))},
+    )
 
 
 def review_stereo_route(
@@ -140,41 +219,18 @@ def review_stereo_route(
         reviewer=reviewer,
         reason=reason,
     )
-    remaining = []
-    for obligation in reviewed.stereo.get("obligations", ()):
-        belongs = obligation.get("step") == step_index or (
-            step.origin is not None
-            and step.origin.tree_node_id is not None
-            and obligation.get("tree_node_id") == step.origin.tree_node_id
+    remaining = list(
+        remaining_obligations(
+            reviewed.stereo.get("obligations", ()), step_index, step.origin
         )
-        if not (belongs and obligation["reason"] in REVIEWABLE_STEREO_REASONS):
-            remaining.append(obligation)
+    )
     if not remaining and reviewed.connectivity_solved:
-        from synplan.chem.building_blocks.stereo import catalogue_from_selected_stock
-        from synplan.chem.reaction.routes.stereo import audit_stereo_inheritance
-
-        if catalogue is None:
-            catalogue = catalogue_from_selected_stock(reviewed.leaves())
-        audit = audit_stereo_inheritance(
-            reviewed,
-            reviewed.target,
-            catalogue,
-            allow_unconstrained_target=True,
-            mapping_sources={i: "recorded_route_mapping" for i in range(len(reviewed))},
-        )
+        audit = audit_reviewed_route(reviewed, catalogue)
         if audit.supported:
             reviewed = audit.route
         else:
             remaining.extend(audit.issues)
-    status = (
-        (
-            "could_not_be_assessed"
-            if any(o["reason"] in UNASSESSED_STEREO_REASONS for o in remaining)
-            else "strategy_needed"
-        )
-        if remaining
-        else ("fulfilled" if reviewed.connectivity_solved else "pending")
-    )
+    status = reviewed_stereo_status(remaining, reviewed.connectivity_solved)
     summary = route_stereo_summary(
         reviewed, original_target=original_target, status=status, obligations=remaining
     )
@@ -232,14 +288,13 @@ def route_context(route) -> str:
     # Leaves can be emitted in a different order by the SMILES/JSON writer.
     # An additive digest retains multiplicity in linear work without sorting
     # every material record. Normalize JSON keys before hashing map metadata.
+    leaves = route.leaves()
     payload.append(
-        multiset_digest(
-            [str(leaf), leaf.meta.get("selected_stock")] for leaf in route.leaves()
-        )
+        multiset_digest([str(leaf), leaf.meta.get("selected_stock")] for leaf in leaves)
     )
     trivial = [
         [str(leaf), leaf.meta["assumed_trivial"]]
-        for leaf in route.leaves()
+        for leaf in leaves
         if leaf.meta.get("assumed_trivial")
     ]
     if trivial:
