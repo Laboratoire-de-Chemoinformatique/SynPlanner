@@ -75,3 +75,35 @@ def test_sectioned_config_loads(name):
         config = yaml.safe_load(f)
     for section, cls in SECTIONED[name].items():
         cls.from_dict(config[section])
+
+
+@pytest.mark.parametrize(
+    ("config_class", "contents", "expected_class"),
+    [
+        (PolicyNetworkConfig, "", "LinearPolicyNetworkConfig"),
+        (PolicyNetworkConfig, "architecture: linear\n", "LinearPolicyNetworkConfig"),
+        (
+            PolicyNetworkConfig,
+            "architecture: mhn_ranking\n",
+            "MHNRankingPolicyNetworkConfig",
+        ),
+        (ValueNetworkConfig, "", "ValueNetworkConfig"),
+    ],
+)
+def test_yaml_dispatches_to_config_type(
+    tmp_path, config_class, contents, expected_class
+):
+    path = tmp_path / "config.yaml"
+    path.write_text(contents, encoding="utf-8")
+    assert type(config_class.from_yaml(path)).__name__ == expected_class
+
+
+def test_yaml_called_on_concrete_policy_class_keeps_its_type(tmp_path):
+    from synplan.ml.config import MHNRankingPolicyNetworkConfig
+
+    path = tmp_path / "config.yaml"
+    path.write_text("", encoding="utf-8")
+    assert (
+        type(MHNRankingPolicyNetworkConfig.from_yaml(path))
+        is MHNRankingPolicyNetworkConfig
+    )

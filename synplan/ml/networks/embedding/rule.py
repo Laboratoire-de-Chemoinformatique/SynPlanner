@@ -18,7 +18,7 @@ from synplan.chem.reaction.rules.representation import (
 from synplan.ml.networks.embedding.molecule import build_graph_embedder
 
 
-def _normalization(association_dim: int, normalize: bool) -> Module:
+def normalization(association_dim: int, normalize: bool) -> Module:
     if normalize:
         return LayerNorm(association_dim, elementwise_affine=False)
     return Identity()
@@ -53,7 +53,7 @@ class FingerprintRuleEmbedding(RuleEmbedding):
         self.projection = Sequential(
             Linear(fp_size, association_dim),
             Dropout(dropout),
-            _normalization(association_dim, normalize),
+            normalization(association_dim, normalize),
         )
 
     def encode(self, rules: Tensor | Sequence[Data]) -> Tensor:
@@ -95,7 +95,7 @@ class QueryCGRRuleEmbedding(RuleEmbedding):
         self.projection = Sequential(
             Linear(rule_vector_dim, association_dim),
             Dropout(dropout),
-            _normalization(association_dim, normalize),
+            normalization(association_dim, normalize),
         )
 
     def encode(self, rules: Tensor | Sequence[Data]) -> Tensor:

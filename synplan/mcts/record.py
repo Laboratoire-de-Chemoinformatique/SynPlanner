@@ -217,6 +217,43 @@ def _rule(key: str | None) -> tuple[str | None, int | None]:
     return source, int(rule_id)
 
 
+def _new_precursors(
+    entry: dict, molecules: list[MoleculeContainer]
+) -> tuple[Precursor, ...]:
+    """Stock and cutoff annotations belong to occurrences, not interned molecules."""
+    new = tuple(
+        Precursor(molecules[i].copy(), canonicalize=False) for i in entry["new"]
+    )
+    for precursor, selected in zip(new, entry.get("selected_stock", ())):
+        if selected:
+            precursor.molecule.meta["selected_stock"] = selected
+            precursor.selected_stock = selected
+    for precursor, cutoff in zip(new, entry.get("assumed_trivial", ())):
+        if cutoff:
+            precursor.molecule.meta["assumed_trivial"] = cutoff
+    return new
+
+
+def _match_expansion(
+    entry: dict, pool: list[tuple[int, Precursor]], smiles: list[str]
+) -> tuple[Precursor, ...]:
+    """Consume the first unclaimed occurrence of each requested molecule index.
+
+    The file doesn't distinguish equal occurrences. The pool puts inherited
+    precursors first so the child keeps the objects its parent handed on.
+    """
+    expand = []
+    for wanted in entry["expand"]:
+        slot = next((s for s, (i, _) in enumerate(pool) if i == wanted), None)
+        if slot is None:
+            raise ValueError(
+                f"node {entry['id']} has {smiles[wanted]} to expand, but "
+                "no ancestor of it produced that molecule"
+            )
+        expand.append(pool.pop(slot)[1])
+    return tuple(expand)
+
+
 def read_search_record(file_path: str | PathLike[str]) -> SearchRecord:
     """Read a search record back into nodes its routes can be rebuilt from.
 
@@ -253,34 +290,12 @@ def read_search_record(file_path: str | PathLike[str]) -> SearchRecord:
 
     for entry in raw["nodes"]:  # a node is always written after its parent
         node_id, parent_id = entry["id"], entry["parent"]
-        new = tuple(
-            Precursor(molecules[i].copy(), canonicalize=False) for i in entry["new"]
-        )
-        for precursor, selected in zip(new, entry.get("selected_stock", ())):
-            if selected:
-                precursor.molecule.meta["selected_stock"] = selected
-                precursor.selected_stock = selected
-        for precursor, cutoff in zip(new, entry.get("assumed_trivial", ())):
-            if cutoff:
-                precursor.molecule.meta["assumed_trivial"] = cutoff
-        # what this node could still have to expand: what its parent handed on,
-        # then what this node itself made
-        pool = list(zip(entry["new"], new))
+        new = _new_precursors(entry, molecules)
+        pool = []
         if parent_id:
-            leftover = zip(unexpanded[parent_id][1:], nodes[parent_id].next_precursor)
-            pool = [*leftover, *pool]
-        expand = []
-        for wanted in entry["expand"]:
-            # take the first unclaimed precursor spelling it: which occurrence of
-            # two equal ones is which is not written down, and swapping them
-            # swaps interchangeable subtrees
-            slot = next((s for s, (i, _) in enumerate(pool) if i == wanted), None)
-            if slot is None:
-                raise ValueError(
-                    f"node {node_id} has {raw['molecules'][wanted]} to expand, but "
-                    "no ancestor of it produced that molecule"
-                )
-            expand.append(pool.pop(slot)[1])
+            pool.extend(zip(unexpanded[parent_id][1:], nodes[parent_id].next_precursor))
+        pool.extend(zip(entry["new"], new))
+        expand = _match_expansion(entry, pool, raw["molecules"])
 
         rule_source, rule_id = _rule(entry["rule"])
         from synplan.chem.stereo import StereoObligations
@@ -289,7 +304,7 @@ def read_search_record(file_path: str | PathLike[str]) -> SearchRecord:
             nodes[parent_id].stereo_obligations if parent_id else StereoObligations()
         )
         nodes[node_id] = Node(
-            precursors_to_expand=tuple(expand),
+            precursors_to_expand=expand,
             new_precursors=new,
             visit=entry["visits"],
             depth=entry["depth"],

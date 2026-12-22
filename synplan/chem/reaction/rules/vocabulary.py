@@ -1,17 +1,9 @@
 """Bind newly extracted rule assets to the checkpoints trained with them."""
 
 import json
-from hashlib import sha256
 from pathlib import Path
 
-
-def file_digest(path):
-    """Hash the complete ordered asset without loading it into memory."""
-    result = sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(chunk)
-    return result.hexdigest()
+from synplan.utils.io import sha256_file as file_digest
 
 
 def manifest_digest(path):

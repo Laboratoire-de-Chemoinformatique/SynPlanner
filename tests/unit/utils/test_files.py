@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from chython import smiles
 from chython.containers import ReactionContainer
@@ -37,6 +39,22 @@ def test_failed_json_write_preserves_destination(tmp_path, suffix):
         write_json_atomic(path, {"score": float("nan")})
 
     assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_failed_json_publication_cleans_private_staging_area(tmp_path, monkeypatch):
+    path = tmp_path / "cache.json.gz"
+    path.write_bytes(b"previous result")
+
+    def fail_replace(temporary, destination):
+        assert destination == path
+        assert read_json(temporary) == {"complete": True}
+        raise OSError("publication failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="publication failed"):
+        write_json_atomic(path, {"complete": True})
+    assert path.read_bytes() == b"previous result"
     assert list(tmp_path.iterdir()) == [path]
 
 

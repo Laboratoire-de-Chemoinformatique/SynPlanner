@@ -175,6 +175,39 @@ def test_two_equal_precursors_come_back_as_two(tmp_path):
     assert tree.nodes[3].precursors_to_expand[0] is tree.nodes[2].new_precursors[1]
 
 
+def test_inherited_precursor_precedes_an_identical_new_one(tmp_path):
+    path = write_search_record(twin_tree(), tmp_path / "twins.json")
+    raw = json.loads(path.read_text())
+    raw["nodes"] = raw["nodes"][:3]
+    raw["winning"] = []
+    _, parent, child = raw["nodes"]
+    leftover = parent["expand"][1]
+    child["new"][0] = leftover
+    child["expand"] = [leftover, *child["new"]]
+    path.write_text(json.dumps(raw))
+
+    nodes = read_search_record(path).nodes
+    inherited, new = nodes[3].precursors_to_expand[:2]
+    assert inherited is nodes[2].next_precursor[0]
+    assert new is nodes[3].new_precursors[0]
+    assert inherited.molecule is not new.molecule
+
+
+def test_a_precursor_cannot_be_claimed_twice(searched, tmp_path):
+    path = write_search_record(searched, tmp_path / "invalid.json")
+    raw = json.loads(path.read_text())
+    root = raw["nodes"][0]
+    target = raw["molecules"][root["expand"][0]]
+    root["expand"] *= 2
+    path.write_text(json.dumps(raw))
+
+    with pytest.raises(ValueError) as error:
+        read_search_record(path)
+    assert str(error.value) == (
+        f"node 1 has {target} to expand, but no ancestor of it produced that molecule"
+    )
+
+
 def test_the_record_gzips_itself(searched, tmp_path):
     plain = write_search_record(searched, tmp_path / "t.json")
     zipped = write_search_record(searched, tmp_path / "t.json.gz")

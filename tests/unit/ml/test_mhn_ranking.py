@@ -803,3 +803,17 @@ def test_checkpoint_class_dispatch_defaults_to_linear(
     torch.save({"hyper_parameters": hyperparameters}, checkpoint)
 
     assert policy_network_class_from_checkpoint(checkpoint) is expected_class
+
+
+@pytest.mark.parametrize("normalize", [False, True])
+def test_association_normalization_is_shared_and_checkpoint_compatible(normalize):
+    config = MHNRankingPolicyNetworkConfig(normalize_associations=normalize)
+    model = MHNReact(config, n_rules=2)
+    molecule_norm = model.molecule_embedding[-1]
+    rule_norm = model.rule_embedding.projection[-1]
+    expected = torch.nn.LayerNorm if normalize else torch.nn.Identity
+    assert isinstance(molecule_norm, expected)
+    assert isinstance(rule_norm, expected)
+    assert list(molecule_norm.parameters()) == []
+    assert list(rule_norm.parameters()) == []
+    MHNReact(config, n_rules=2).load_state_dict(model.state_dict(), strict=True)

@@ -7,12 +7,13 @@ import os
 import re
 import sqlite3
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import closing
 from html import unescape
 
 import pytest
 from chython import smiles
 
-from synplan.chem.building_blocks import SQLiteBuildingBlockCatalogue, io
+from synplan.chem.building_blocks import SQLiteBuildingBlockCatalogue, preparation
 from synplan.chem.building_blocks.database import build_catalogue
 from synplan.chem.precursor import Precursor
 from synplan.chem.reaction.reactor import Reaction
@@ -71,7 +72,7 @@ def test_cache_reuse_invalidation_and_release_identity(tmp_path, monkeypatch):
         pytest.fail("Chemistry repeated for cached input")
 
     with monkeypatch.context() as patch:
-        patch.setattr(io, "_prepare_catalogue_batches", no_chemistry)
+        patch.setattr(preparation, "prepare_catalogue_batches", no_chemistry)
         assert load_building_blocks(source) is stock
         assert load_building_blocks(stock.path) is stock
     meta = tmp_path / "meta.yaml"
@@ -105,7 +106,7 @@ def test_empty_or_invalid_build_preserves_existing_database(tmp_path, monkeypatc
         build_catalogue(prepared, destination)
     assert destination.read_bytes() == before
     source.write_text(RAW)
-    replace = io.os.replace
+    replace = os.replace
 
     def fail_publication(source_path, destination_path):
         if destination_path == destination:
@@ -113,7 +114,7 @@ def test_empty_or_invalid_build_preserves_existing_database(tmp_path, monkeypatc
         replace(source_path, destination_path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(io.os, "replace", fail_publication)
+        patch.setattr(os, "replace", fail_publication)
         with pytest.raises(OSError, match="publication failed"):
             build_catalogue(source, destination)
     assert destination.read_bytes() == before
@@ -148,6 +149,59 @@ def test_thread_and_spawn_readers_open_database_paths(tmp_path):
     build_catalogue(source, stock.path)
     with pytest.raises(ValueError, match="release changed"):
         SQLiteBuildingBlockCatalogue(stock.path, expected_cache_id=release_id)
+
+
+@pytest.mark.parametrize(
+    "invalid, message",
+    [
+        ({"vendors": {"A": False}}, "price must be numeric"),
+        ({"vendors": {"A": 0}}, "finite and positive"),
+        ({"sources": [{"vendor": "A", "ppg": "nan"}]}, "finite and non-negative"),
+        ({"has_stereo": 1}, "has_stereo must be boolean"),
+        ({"stereo_type": "other"}, "invalid stereo_type"),
+        ({"unexpected": True}, "expected smiles"),
+    ],
+)
+def test_prepared_and_sqlite_reject_the_same_defect(tmp_path, invalid, message):
+    key = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"
+    valid = {"smiles": "CCO", "has_stereo": False, "sources": []}
+    bad = {**valid, **invalid}
+    source, db = tmp_path / "input.json", tmp_path / "stock.sqlite"
+    source.write_text(json.dumps({key: valid}))
+    build_catalogue(source, db)
+    before = db.read_bytes()
+    source.write_text(json.dumps({key: bad}))
+    with pytest.raises(ValueError, match=f"{key}: .*{message}"):
+        build_catalogue(source, db)
+    assert db.read_bytes() == before
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE blocks SET record=?", (json.dumps(bad),))
+    with closing(SQLiteBuildingBlockCatalogue(db)) as stock:
+        with pytest.raises(ValueError, match=f"{key}: .*{message}"):
+            stock[key[:14]]
+        with pytest.raises(ValueError, match=f"{key}: .*{message}"):
+            list(stock.records())
+    output = tmp_path / "out.json.gz"
+    output.write_bytes(b"old")
+    with pytest.raises(ValueError, match=f"{key}: .*{message}"):
+        standardize_building_blocks(db, output)
+    assert output.read_bytes() == b"old"
+    assert not list(tmp_path.glob(".out.json.gz.*"))
+
+
+def test_truncated_sqlite_gzip_does_not_publish_a_cache(tmp_path):
+    source, db = tmp_path / "raw.tsv", tmp_path / "stock.sqlite"
+    source.write_text(RAW)
+    build_catalogue(source, db)
+    compressed = tmp_path / "stock.sqlite.gz"
+    release = gzip.compress(db.read_bytes())
+    compressed.write_bytes(release[:-5])
+    with pytest.raises(EOFError):
+        load_building_blocks(compressed)
+    assert not list((tmp_path / "cache/synplanner/building_blocks").iterdir())
+    compressed.write_bytes(release)
+    assert load_building_blocks(compressed) == load_building_blocks(db)
 
 
 @pytest.mark.parametrize("priced", [True, False])

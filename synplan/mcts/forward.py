@@ -48,6 +48,42 @@ def load_forward_validation(config=None, results_root="."):
     return config, assessor
 
 
+def assess_forward_candidate(tree, molecule, products):
+    """Return admission and prediction for a candidate, respecting the search timeout."""
+    if tree.forward_assessor is None:
+        return True, None
+    if tree.time_limit_reached():
+        return False, None
+    try:
+        forward_prediction = tree.forward_assessor.assess_reactions(
+            [products], [molecule]
+        )[0]
+    except Exception as error:
+        raise ForwardValidationError(f"Forward validation failed: {error}") from error
+    stats = tree.forward_assessor.last_stats
+    for key in (
+        "cache_hits",
+        "cache_misses",
+        "model_predictions",
+        "inference_seconds",
+    ):
+        tree.forward_stats[key] = tree.forward_stats.get(key, 0) + stats[key]
+    tree._forward_inputs.update(tree.forward_assessor.last_inputs)
+    tree.forward_stats["unique_inputs"] = len(tree._forward_inputs)
+    tree.forward_stats["candidate_checks"] = (
+        tree.forward_stats.get("candidate_checks", 0) + 1
+    )
+    outcome = (
+        "assumed_passes"
+        if len(products) == 1
+        else "rejections"
+        if forward_prediction["alert"]
+        else "model_passes"
+    )
+    tree.forward_stats[outcome] = tree.forward_stats.get(outcome, 0) + 1
+    return not forward_prediction["alert"], forward_prediction
+
+
 def finalize_forward_routes(tree, assessor, mode, *, silent=True, combine_search=False):
     """Retain finalized Routes and incoming-reaction annotations on search nodes.
 

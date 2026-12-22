@@ -342,8 +342,8 @@ def test_shared_prefix_keeps_route_aggregates_independent(model, tmp_path):
         )
 
 
-@pytest.mark.parametrize("mode", ["on-the-fly", "post-processing"])
-def test_reconstructed_branches_keep_scores_and_origins(model, tmp_path, mode):
+@pytest.fixture
+def branched_tree():
     target, left, right, carbon_left, oxygen, carbon_right, nitrogen = (
         Precursor(smiles(value), canonicalize=False)
         for value in (
@@ -382,6 +382,57 @@ def test_reconstructed_branches_keep_scores_and_origins(model, tmp_path, mode):
             "score": 1 / rank,
             "alert": False,
         }
+    return tree, expected
+
+
+def test_legacy_projections_follow_the_actual_reaction_order(branched_tree):
+    tree, expected = branched_tree
+    saved = deepcopy(Route.from_tree(tree, 4))
+    for node_id, prediction in expected.items():
+        tree.nodes[node_id].forward_prediction = deepcopy(prediction)
+
+    for reconstructed, order in ((None, [4, 3, 2]), (saved, [3, 4, 2])):
+        tree.nodes[4].reconstructed_route = reconstructed
+        metadata = tree.step_metadata(4)
+        assert list(metadata) == [2, 1, 0]
+        for i, reaction in enumerate(tree.synthesis_route(4)):
+            source = order[i]
+            assert metadata[i] == {
+                "step_id": i,
+                "tree_node_id": source,
+                "rule_id": source,
+                "rule_source": "policy",
+                "rule_key": f"policy:{source}",
+                "meta": {"forward_prediction": expected[source]},
+            }
+            assert (
+                inchi_key(reaction.products[0], ignore_stereo=True)
+                == expected[source]["product_inchikey"]
+            )
+            assert "forward_prediction" not in reaction.meta
+        detached = Route.from_tree(tree, 4)
+        assert [step.origin.tree_node_id for step in detached] == [3, 4, 2]
+        for step in detached:
+            source = step.origin.tree_node_id
+            assert step.forward_prediction == expected[source]
+            assert step.forward_prediction is not tree.nodes[source].forward_prediction
+    assert all(step.forward_prediction is None for step in saved)
+
+
+def test_reconstruction_cannot_borrow_origins_outside_the_path(branched_tree):
+    tree, _ = branched_tree
+    tree.nodes[3].reconstructed_route = Route.from_tree(tree, 4)
+    with pytest.raises(KeyError, match="4"):
+        Route.from_tree(tree, 3)
+    with pytest.raises(KeyError, match="4"):
+        tree.step_metadata(3)
+
+
+@pytest.mark.parametrize("mode", ["on-the-fly", "post-processing"])
+def test_reconstructed_branches_keep_scores_and_origins(
+    model, tmp_path, mode, branched_tree
+):
+    tree, expected = branched_tree
     original = Route.from_tree(tree, 4)
     assert [step.origin.tree_node_id for step in original] == [3, 4, 2]
     # Stereo reconstruction retains origins in branch order; node annotations

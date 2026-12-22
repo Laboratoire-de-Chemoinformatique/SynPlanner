@@ -3,7 +3,6 @@
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
 from pydantic import Field, field_validator, model_validator
 
 from synplan.chem.reaction.rules.representation.config import (
@@ -127,12 +126,6 @@ class PolicyNetworkConfig(BaseConfigModel):
                 data.get("architecture", "linear"), cls
             )
         return cls.model_validate(data)
-
-    @classmethod
-    def from_yaml(cls, file_path: str):
-        """Load a policy config from YAML, dispatching on ``architecture``."""
-        with open(file_path, encoding="utf-8") as f:
-            return cls.from_dict(yaml.safe_load(f) or {})
 
 
 class LinearPolicyNetworkConfig(PolicyNetworkConfig):

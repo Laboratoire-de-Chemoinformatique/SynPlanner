@@ -1,6 +1,7 @@
 """Building-block synthonisation: 147 rule programs, 4 execution strategies, the keepPG policy."""
 
 import warnings
+from collections import deque
 from dataclasses import dataclass
 
 from chython import smarts, smiles, synthon_smiles
@@ -126,111 +127,27 @@ def _one_azole_nucleophile(product: SynthonContainer) -> bool:
     return all(len(labelled.intersection(ring)) < 2 for ring in product.sssr)
 
 
-def _normal(
-    program: Program,
-    steps: tuple[Step, ...],
-    molecule: SynthonContainer,
-    classes: set[str],
-    func: int,
-    used: frozenset[int] = frozenset(),
-) -> Synthons:
-    """Each step applied independently; `func` controls how deep the composition goes.
-
-    Two upstream defects are fixed here: the recursion followed `labledSynthon[0]` — an arbitrary
-    hash-order pick — and `usedInds` was a mutable default shared sideways across sibling branches,
-    so a step consumed in one branch was blocked for every later sibling.
-    """
-    out: Synthons = {}
-    before = len(molecule.synthon_labels)
-    for index, step in enumerate(steps):
-        if index in used:
-            continue
-        for product in _apply(step, molecule):
-            if not _keep(product, before):
-                continue
-            out.setdefault(_key(product), set()).update(classes | {program.name})
-            if func > 1:
-                _merge(
-                    out,
-                    _normal(program, steps, product, classes, func - 1, used | {index}),
-                )
-    return out
+def marking_products(step: Step, parent: SynthonContainer):
+    before = len(parent.synthon_labels)
+    return [product for product in _apply(step, parent) if _keep(product, before)]
 
 
-def _first_as_prep(
-    program: Program,
-    steps: tuple[Step, ...],
-    molecule: SynthonContainer,
-    classes: set[str],
-    func: int,
-) -> Synthons:
-    """Step 0 is a preparation transform whose product feeds `_normal`; falls through when it
-    does not fire."""
-    products = _apply(steps[0], molecule)
-    if not products:
-        if len(steps) > 1:
-            return _first_as_prep(program, steps[1:], molecule, classes, func)
-        return {str(molecule): set(classes)}
-    prepared: Synthons = {}
-    for product in products:
-        prepared.setdefault(_key(product), set()).update(classes | {program.name})
-    if len(steps) == 1:
-        return prepared
-    out = dict(prepared)
-    for key in prepared:
-        _merge(out, _normal(program, steps[1:], _parse(key), classes, max(func - 1, 1)))
-    return out
+def polymer_terminals(step, initial):
+    frontier = deque([initial])
+    seen = {initial}
+    while frontier:
+        key = frontier.popleft()
+        products = marking_products(step, _parse(key))
+        if not products and key != initial:
+            yield key
+        children = dict.fromkeys(_key(product) for product in products)
+        unseen = [child for child in children if child not in seen]
+        seen.update(unseen)
+        frontier.extend(unseen)
 
 
-def _polymer(
-    program: Program,
-    steps: tuple[Step, ...],
-    molecule: SynthonContainer,
-    classes: set[str],
-    func: int,
-) -> Synthons:
-    """One rule applied to fixpoint: strips all N copies of an N-fold repeated group, then emits
-    only the terminal molecules."""
-    out: Synthons = {}
-    for step in steps:
-        frontier = {str(molecule): set(classes)}
-        seen: set[str] = set()
-        while frontier:
-            nxt: Synthons = {}
-            for key, inherited in frontier.items():
-                if key in seen:
-                    continue
-                seen.add(key)
-                parent = _parse(key)
-                products = [
-                    p
-                    for p in _apply(step, parent)
-                    if _keep(p, len(parent.synthon_labels))
-                ]
-                if not products:
-                    if key != str(
-                        molecule
-                    ):  # a terminal molecule, not the untouched input
-                        out.setdefault(key, set()).update(inherited | {program.name})
-                    continue
-                for product in products:
-                    nxt.setdefault(_key(product), set()).update(
-                        inherited | {program.name}
-                    )
-            frontier = nxt
-    return out
-
-
-def _protecting_group(
-    program: Program,
-    steps: tuple[Step, ...],
-    molecule: SynthonContainer,
-    classes: set[str],
-    func: int,
-    keep_pg: bool,
-) -> Synthons:
-    """Up to three stages separated by the protecting-group removal steps: label, deprotect,
-    label, deprotect, label."""
+def protecting_group_sections(steps):
+    """Split marking steps at each protecting-group removal."""
     sections, current = [], []
     for step in steps:
         if step.is_pg_removal:
@@ -239,65 +156,167 @@ def _protecting_group(
         else:
             current.append(step)
     sections.append((tuple(current), None))
+    return sections
 
-    first, removal = sections[0]
-    two_pgs = len(sections) == 3
-    if program.first_as_prep:
-        staged = _first_as_prep(program, first, molecule, classes, func)
-    elif (
-        "Ester" in program.name and "Acid" in program.name and func == 3 and not two_pgs
-    ):
-        staged = _normal(program, first, molecule, classes, 3)
-    elif func == 2 or (func == 3 and two_pgs):
-        staged = _normal(program, first, molecule, classes, 1)
-    else:
-        staged = _normal(program, first, molecule, classes, 2)
 
-    out: Synthons = {}
-    if removal is None:
-        return staged
-    if keep_pg or removal.keeps_protected:
-        _merge(out, staged)
+@dataclass(frozen=True)
+class ProtectionPolicy:
+    program: Program
+    two_pgs: bool
 
-    without_pg: Synthons = {}
-    for key, inherited in staged.items():
-        parent = _parse(key)
-        # only deprotect synthons where every unprotected group already became a synthon
-        if (
-            func == 3
-            and not two_pgs
-            and len(parent.synthon_labels) < 2
-            and "Ester" not in program.name
-            and "AlkyneCH" not in program.name
+    @property
+    def single_pg_trifunctional(self):
+        return self.program.func == 3 and not self.two_pgs
+
+    @property
+    def initial_depth(self):
+        if self.single_pg_trifunctional and all(
+            group in self.program.name for group in ("Ester", "Acid")
         ):
-            continue
-        for product in _apply(removal, parent):
-            without_pg.setdefault(_key(product), set()).update(
-                inherited | {program.name}
-            )
+            return 3
+        if self.program.func == 2 or (self.two_pgs and self.program.func == 3):
+            return 1
+        return 2
 
-    second, second_removal = sections[1]
-    between = dict(without_pg)
-    for key, inherited in without_pg.items():
-        _merge(between, _normal(program, second, _parse(key), inherited, 1))
+    @property
+    def min_labels(self):
+        # Only deprotect when every unprotected group has already been marked,
+        # except the Ester and AlkyneCH programs which allow partial marking.
+        if self.single_pg_trifunctional and not any(
+            group in self.program.name for group in ("Ester", "AlkyneCH")
+        ):
+            return 2
+        return 0
 
-    # upstream re-points `PGremovalRule` at the SECOND removal before this test
-    if not two_pgs or keep_pg or second_removal.keeps_protected:
-        _merge(out, without_pg)
-        _merge(out, between)
-    if not two_pgs:
+
+class ProgramRunner:
+    """Execute one marking program on a molecule."""
+
+    def __init__(self, program: Program, keep_pg: bool):
+        self.program = program
+        self.keep_pg = keep_pg
+
+    def run(self, molecule, inherited):
+        steps = self.program.steps
+        if self.program.strategy == "polymer":
+            return self.polymer(steps, molecule, inherited)
+        if self.program.strategy == "protecting_group":
+            return self.protecting_group(molecule, inherited)
+        if self.program.strategy == "first_as_prep":
+            return self.first_as_prep(steps, molecule, inherited)
+        return self.normal(steps, molecule, inherited, self.program.func)
+
+    def normal(self, steps, molecule, inherited, depth):
+        """Each step applied independently; depth controls composition.
+
+        In the upstream implementation, recursion followed an arbitrary hash-order
+        pick and used a shared mutable default for consumed steps. Here all products
+        are visited, and each branch retains only its own unused steps.
+        """
+        out: Synthons = {}
+        for index, step in enumerate(steps):
+            for product in marking_products(step, molecule):
+                out.setdefault(_key(product), set()).update(
+                    inherited | {self.program.name}
+                )
+                if depth > 1:
+                    remaining = steps[:index] + steps[index + 1 :]
+                    _merge(out, self.normal(remaining, product, inherited, depth - 1))
         return out
 
-    without_two: Synthons = {}
-    for key, inherited in between.items():
-        for product in _apply(second_removal, _parse(key)):
-            without_two.setdefault(_key(product), set()).update(
-                inherited | {program.name}
+    def first_as_prep(self, steps, molecule, inherited):
+        """Try each preparation transform until one fires, then mark its products."""
+        for prep_index, step in enumerate(steps):
+            products = _apply(step, molecule)
+            if products:
+                remaining = steps[prep_index + 1 :]
+                break
+        else:
+            return {str(molecule): set(inherited)}
+        prepared = {
+            _key(product): inherited | {self.program.name} for product in products
+        }
+        if not remaining:
+            return prepared
+        out = dict(prepared)
+        for key in prepared:
+            _merge(
+                out,
+                self.normal(
+                    remaining,
+                    _parse(key),
+                    inherited,
+                    max(self.program.func - 1, 1),
+                ),
             )
-    _merge(out, without_two)
-    last, _ = sections[2]
-    for key, inherited in without_two.items():
-        _merge(out, _normal(program, last, _parse(key), inherited, 1))
+        return out
+
+    def polymer(self, steps, molecule, inherited):
+        """Repeatedly strip every copy of a group, emitting only terminal molecules."""
+        return {
+            terminal: inherited | {self.program.name}
+            for step in steps
+            for terminal in polymer_terminals(step, str(molecule))
+        }
+
+    def deprotect(self, removal, synthons, min_labels=0):
+        out: Synthons = {}
+        for key, inherited in synthons.items():
+            parent = _parse(key)
+            if len(parent.synthon_labels) >= min_labels:
+                for product in _apply(removal, parent):
+                    out.setdefault(_key(product), set()).update(
+                        inherited | {self.program.name}
+                    )
+        return out
+
+    def mark_after_deprotection(self, steps, synthons):
+        out = dict(synthons)
+        for key, inherited in synthons.items():
+            _merge(out, self.normal(steps, _parse(key), inherited, 1))
+        return out
+
+    def initial_stage(self, steps, molecule, inherited, policy):
+        if self.program.first_as_prep:
+            return self.first_as_prep(steps, molecule, inherited)
+        return self.normal(steps, molecule, inherited, policy.initial_depth)
+
+    def protecting_group(self, molecule, inherited):
+        """Up to three marking stages separated by protecting-group removals."""
+        sections = protecting_group_sections(self.program.steps)
+        first, removal = sections[0]
+        policy = ProtectionPolicy(self.program, len(sections) == 3)
+        staged = self.initial_stage(first, molecule, inherited, policy)
+        if removal is None:
+            return staged
+
+        out: Synthons = {}
+        if self.keep_pg or removal.keeps_protected:
+            _merge(out, staged)
+        without_pg = self.deprotect(removal, staged, policy.min_labels)
+        second, second_removal = sections[1]
+        between = self.mark_after_deprotection(second, without_pg)
+        # Upstream re-points PGremovalRule at the SECOND removal before this test.
+        if not policy.two_pgs or self.keep_pg or second_removal.keeps_protected:
+            _merge(out, between)
+        if policy.two_pgs:
+            without_two = self.deprotect(second_removal, between)
+            last, _ = sections[2]
+            _merge(out, self.mark_after_deprotection(last, without_two))
+        return out
+
+
+def parsed_synthons(synthons):
+    return ((key, _parse(key)) for key in synthons)
+
+
+def augment_synthons(parents, rule, name, accept=None):
+    out: Synthons = {}
+    step = Step((rule,), False, False)
+    for parent, inherited in parents:
+        for product in marking_products(step, parent):
+            if accept is None or accept(product):
+                out.setdefault(_key(product), set()).update(inherited | {name})
     return out
 
 
@@ -353,54 +372,57 @@ class BBSynthoniser:
         if self._junk.is_substructure(molecule):
             return {}, False
         if classes is None:
-            classes = [
-                c
-                for c in self.classifier.classify(molecule)
-                if "MedChemHighlights" not in c and "DEL" not in c
-            ]
+            classes = self.initial_classes(molecule)
         if not classes:
             return {}, False
-
         poly = [c for c in classes if "Bifunctional" in c or "Trifunctional" in c]
-        # the undocumented branch: a poly-functional BB whose second functionality is not a
-        # protecting group has nothing to deprotect, so the protected form is kept regardless of
-        # the caller's keepPG. Named and reported instead of silently overriding.
-        forced = bool(poly) and any(not any(t in c for t in _PG_TOKENS) for c in poly)
+        # A poly-functional BB whose second functionality is not a protecting group has
+        # nothing to deprotect, so the protected form is kept regardless of the caller's keepPG.
+        forced = any(not any(t in c for t in _PG_TOKENS) for c in poly)
         keep_pg = self.config.keep_protecting_groups or forced
 
         working = {str(molecule): set()}
-        mono_results: Synthons = {}
-        skip_tokens = {t for name in poly for t in name.split("_")} if poly else set()
-        exempt = bool(_MONO_SKIP_EXEMPT & set(poly))
-        for name in classes:
-            if name in poly:
-                continue
-            if skip_tokens and not exempt and any(t in name for t in skip_tokens):
-                continue
-            for key in list(working):
-                _merge(
-                    mono_results, self._run(name, _parse(key), working[key], keep_pg)
-                )
-            for key, value in mono_results.items():
-                working.setdefault(key, set()).update(value)
-
+        mono_results = self.run_mono_classes(classes, poly, working, keep_pg)
         final: Synthons = {}
         if keep_pg or not poly:
             _merge(final, mono_results)
-        for i, name in enumerate(poly):
-            extra: Synthons = {}
-            for key in list(working):
-                produced = self._run(name, _parse(key), working[key], keep_pg)
-                _merge(final, produced)
-                if i < len(poly) - 1:
-                    _merge(
-                        extra, {k: v for k, v in produced.items() if k not in working}
-                    )
-            for key, value in extra.items():
-                working.setdefault(key, set()).update(value)
-
+        _merge(final, self.run_poly_classes(poly, working, keep_pg))
         self._post_hooks(molecule, classes, final, keep_pg)
         return final, forced
+
+    def initial_classes(self, molecule):
+        return [
+            c
+            for c in self.classifier.classify(molecule)
+            if "MedChemHighlights" not in c and "DEL" not in c
+        ]
+
+    def run_poly_classes(self, poly, working, keep_pg):
+        results: Synthons = {}
+        for i, name in enumerate(poly):
+            produced = self.run_class(name, working, keep_pg)
+            _merge(results, produced)
+            if i < len(poly) - 1:
+                _merge(working, {k: v for k, v in produced.items() if k not in working})
+        return results
+
+    def run_mono_classes(self, classes, poly, working, keep_pg):
+        results: Synthons = {}
+        skip_tokens = {t for name in poly for t in name.split("_")}
+        if _MONO_SKIP_EXEMPT.intersection(poly):
+            skip_tokens.clear()
+        for name in classes:
+            if name in poly or any(t in name for t in skip_tokens):
+                continue
+            _merge(results, self.run_class(name, working, keep_pg))
+            _merge(working, results)
+        return results
+
+    def run_class(self, name, synthons, keep_pg):
+        results: Synthons = {}
+        for key, inherited in synthons.items():
+            _merge(results, self._run(name, _parse(key), inherited, keep_pg))
+        return results
 
     def _run(
         self, name: str, molecule: SynthonContainer, inherited: set[str], keep_pg: bool
@@ -408,17 +430,7 @@ class BBSynthoniser:
         program = self.programs.get(name)
         if program is None:
             return {}
-        if program.strategy == "polymer":
-            return _polymer(program, program.steps, molecule, inherited, program.func)
-        if program.strategy == "protecting_group":
-            return _protecting_group(
-                program, program.steps, molecule, inherited, program.func, keep_pg
-            )
-        if program.strategy == "first_as_prep":
-            return _first_as_prep(
-                program, program.steps, molecule, inherited, program.func
-            )
-        return _normal(program, program.steps, molecule, inherited, program.func)
+        return ProgramRunner(program, keep_pg).run(molecule, inherited)
 
     def _post_hooks(
         self,
@@ -429,63 +441,69 @@ class BBSynthoniser:
     ) -> None:
         """Four hooks, in order. No framework: four calls."""
         for name in classes:
-            if "Trifunctional" in name and "Ester" in name and "Acid" in name:
+            if all(group in name for group in ("Trifunctional", "Ester", "Acid")):
                 _merge(final, self._biacid_hook(final, name))
         _merge(final, self._azoles_hook(final))
         if not final and "Esters_Esters" in classes:
-            fallback: Synthons = {}
-            for rule in self._ester_fallback:
-                for product in rule(_parse(str(molecule))):
-                    fallback.setdefault(_key(product), set()).add("Esters_Esters")
-            _merge(final, fallback)
+            _merge(final, self.ester_fallback(molecule))
         if "Ketones_Ketones" in classes:
             _merge(final, self._ketones_hook(final, keep_pg))
 
+    def ester_fallback(self, molecule):
+        fallback: Synthons = {}
+        for rule in self._ester_fallback:
+            for product in rule(_parse(str(molecule))):
+                fallback.setdefault(_key(product), set()).add("Esters_Esters")
+        return fallback
+
     def _biacid_hook(self, synthons: Synthons, name: str) -> Synthons:
-        out: Synthons = {}
-        for key, inherited in synthons.items():
-            parent = _parse(key)
-            if not self._biacid.is_substructure(parent):
-                continue
-            for product in self._biacid_rule(parent):
-                if _keep(product, len(parent.synthon_labels)):
-                    out.setdefault(_key(product), set()).update(inherited | {name})
-        return out
+        parents = (
+            (parent, synthons[key])
+            for key, parent in parsed_synthons(synthons)
+            if self._biacid.is_substructure(parent)
+        )
+        return augment_synthons(parents, self._biacid_rule, name)
 
     def _azoles_hook(self, synthons: Synthons) -> Synthons:
         if not synthons:
             return {}
-        parsed = {key: _parse(key) for key in synthons}
-        most = max(len(m.synthon_labels) for m in parsed.values())
-        out: Synthons = {}
-        for key, parent in parsed.items():
-            if len(parent.synthon_labels) != most or not self._azole.is_substructure(
-                parent
-            ):
-                continue
-            for product in self._azole_rule(parent):
-                if _keep(
-                    product, len(parent.synthon_labels)
-                ) and _one_azole_nucleophile(product):
-                    out.setdefault(_key(product), set()).update(
-                        synthons[key] | {"nHAzoles_nHAzoles"}
-                    )
-        return out
+        parsed = list(parsed_synthons(synthons))
+        most = max(len(parent.synthon_labels) for _, parent in parsed)
+        parents = (
+            (parent, synthons[key])
+            for key, parent in parsed
+            if len(parent.synthon_labels) == most
+            and self._azole.is_substructure(parent)
+        )
+        return augment_synthons(
+            parents, self._azole_rule, "nHAzoles_nHAzoles", _one_azole_nucleophile
+        )
 
     def _ketones_hook(self, synthons: Synthons, keep_pg: bool) -> Synthons:
         """The one place a synthon re-enters the classifier — label-blind, via unlabelled()."""
         out: Synthons = {}
-        for key, inherited in list(synthons.items()):
-            if "Ketones_Ketones" not in inherited:
-                continue
-            parent = _parse(key)
-            for name in self.classifier.classify(parent.unlabelled()):
-                if "Alcohols" not in name:
-                    continue
+        parents = (
+            (key, _parse(key))
+            for key, inherited in synthons.items()
+            if "Ketones_Ketones" in inherited
+        )
+        for key, parent in parents:
+            inherited = synthons[key]
+            names = (
+                name
+                for name in self.classifier.classify(parent.unlabelled())
+                if "Alcohols" in name
+            )
+            for name in names:
                 produced = self._run(name, parent, inherited, keep_pg)
-                for new_key, classes in produced.items():
-                    if new_key not in synthons:
-                        out.setdefault(new_key, set()).update(inherited | classes)
+                _merge(
+                    out,
+                    {
+                        new_key: inherited | classes
+                        for new_key, classes in produced.items()
+                        if new_key not in synthons
+                    },
+                )
         return out
 
     def synthonise_smiles(self, smi: str) -> dict[str, dict]:
@@ -505,18 +523,7 @@ class BBSynthoniser:
             return out
         if len(components) > self.config.max_components:
             return out
-        for index, component in enumerate(components):
-            try:
-                molecule = safe_canonicalization(component)
-                if (
-                    len(components) > 1
-                    and self.config.ignore_solvents
-                    and str(molecule) in _SOLVENTS
-                ):
-                    continue
-                produced, forced = self.synthonise(molecule)
-            except Exception:  # a per-molecule failure is data, not a bug
-                continue
+        for index, produced, forced in self.component_synthons(components):
             for key, classes in produced.items():
                 record = out.setdefault(
                     key,
@@ -524,6 +531,18 @@ class BBSynthoniser:
                 )
                 record["classes"].update(classes)
         return out
+
+    def component_synthons(self, components):
+        strip_solvents = len(components) > 1 and self.config.ignore_solvents
+        for index, component in enumerate(components):
+            try:
+                molecule = safe_canonicalization(component)
+                if strip_solvents and str(molecule) in _SOLVENTS:
+                    continue
+                produced, forced = self.synthonise(molecule)
+            except Exception:
+                continue  # a per-molecule failure is data, not a bug
+            yield index, produced, forced
 
     def synthonise_building_block(self, block: BuildingBlock) -> dict[str, dict]:
         """Synthonise a catalogue record through the existing SMILES entry point.

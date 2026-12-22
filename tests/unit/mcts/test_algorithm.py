@@ -102,6 +102,57 @@ def build_tree(
     )
 
 
+@pytest.mark.parametrize(
+    ("algorithm", "frontier", "opened"),
+    [
+        ("breadth_first", [2, 4, 3], [2]),
+        ("best_first", [3, 4, 2], [3]),
+        ("beam", [3, 4, 2], [3, 4]),
+    ],
+)
+def test_frontier_reuses_expansion_and_preserves_selection(algorithm, frontier, opened):
+    tree = build_tree(algorithm, [], beam_width=2)
+    for _ in range(3):
+        tree._add_node(1, Node(tree.nodes[1].precursors_to_expand))
+    tree.children[1] = (2, 4, 3)  # Deliberately different from the score tie-break.
+    tree.expanded_nodes.add(1)
+    calls = []
+    tree._expand_node = calls.append
+    tree._get_node_value = {2: 0.1, 3: 0.9, 4: 0.9}.__getitem__
+
+    assert tree.algorithm.step() == (False, [1])
+    assert calls == []
+    assert [entry[0] for entry in tree.algorithm.frontier] == frontier
+    assert tree.algorithm.step() == (False, [1 if algorithm == "beam" else opened[0]])
+    assert calls == opened
+    assert tree.expanded_nodes == {1, *opened}
+
+
+@pytest.mark.parametrize("algorithm", ["breadth_first", "best_first", "beam"])
+def test_frontier_stops_at_first_solved_child(algorithm):
+    tree = build_tree(algorithm, [])
+    for _ in range(3):
+        tree._add_node(1, Node(tree.nodes[1].precursors_to_expand))
+    tree.children[1] = (3, 2, 4)
+    tree.nodes[2] = Node(())
+    tree._expand_node = lambda _: None
+    tree._get_node_value = {3: 0.9}.__getitem__  # No evaluation after the winner.
+
+    assert tree.algorithm.step() == (True, [2])
+    assert tree.winning_nodes == [2] and tree.found_a_route
+    assert [entry[0] for entry in tree.algorithm.frontier] == [3]
+    assert tree.expanded_nodes == {1}
+
+
+@pytest.mark.parametrize("algorithm", ["breadth_first", "best_first", "beam"])
+def test_failed_expansion_does_not_mark_the_node(algorithm):
+    tree = build_tree(algorithm, [])
+    with pytest.raises(StopIteration, match="target molecule was not expanded"):
+        tree.algorithm.step()
+    assert tree.expanded_nodes == set()
+    assert tree.stats.expansion_calls == 1
+
+
 # ----------------------
 # Breadth-First Search
 # ----------------------

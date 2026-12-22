@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 
@@ -192,6 +194,111 @@ def test_process_extraction_result_uses_worker_serialized_rule(monkeypatch):
     assert rules_statistics["stable-cgr"] == [7]
     assert eligible_rules_statistics["stable-cgr"] == [7]
     assert cgr_to_rule["stable-cgr"].rule_smarts == "[C:1]>>[O:1]"
+
+
+def _tsv_columns(contents, *columns):
+    rows = (line.split("\t") for line in contents.splitlines()[1:])
+    return [tuple(row[i] for i in columns) for row in rows]
+
+
+def test_ordered_batches_preserve_sources_across_all_outputs(tmp_path, capsys):
+    oxidation = "[CH3:1][CH2:2][OH:3]>>[CH3:1][CH:2]=[O:3]"
+    thiol = oxidation.replace("O", "S")
+    reduction = ">>".join(reversed(oxidation.split(">>")))
+    multi = "[CH3:1][OH:2].[CH3:3][OH:4]>>[CH2:1]=[O:2].[CH2:3]=[O:4]"
+    rows = [
+        oxidation,
+        thiol,
+        "not_a_reaction>>>bad",
+        reduction,
+        oxidation,
+        multi,
+        thiol,
+    ]
+    source = tmp_path / "input.smi"
+    source.write_text("".join(f"{row}\tref{i}\n" for i, row in enumerate(rows)))
+    config = RuleExtractionConfig(
+        min_popularity=2, reactor_validation=False, single_product_only=True
+    )
+
+    def run(workers):
+        directory = tmp_path / str(workers)
+        directory.mkdir()
+        extract_rules_from_reactions(
+            config,
+            str(source),
+            str(directory / "rules.tsv"),
+            workers,
+            2,
+            ignore_errors=True,
+        )
+        files = {
+            path.name: path.read_text(encoding="utf-8") for path in directory.iterdir()
+        }
+        manifest = json.loads(files.pop("rules.manifest.json"))
+        # Compare the decoded path before comparing the directory-independent fields.
+        assert manifest.pop("source_stereo_file") == str(
+            directory / "rules.stereo.jsonl"
+        )
+        summary = capsys.readouterr().out.replace(str(directory), "<output>")
+        return files, manifest, summary
+
+    files, manifest, summary = run(1)
+    assert run(2) == (files, manifest, summary)
+    assert (
+        "processed 7, extracted 2 rules from 4 reactions (57.1%), failed 1" in summary
+    )
+    assert manifest["rule_count"] == 2
+    assert _tsv_columns(files["rules.tsv"], 2) == [("0,4",), ("1,6",)]
+    assert _tsv_columns(files["rules_policy_data.tsv"], 1) == [
+        ("0",),
+        ("1",),
+        ("0",),
+        ("1",),
+    ]
+    assert "not_a_reaction>>>bad\tref2\t" in files["rules.errors.tsv"]
+    assert _tsv_columns(files["rules.audit.tsv"], 0, 2, 4) == [
+        ("2", "ref2", "ValueError"),
+        ("3", "ref3", "BelowMinPopularity"),
+        ("5", "ref5", "SkippedMultiProduct"),
+    ]
+    records = [json.loads(line) for line in files["rules.stereo.jsonl"].splitlines()]
+    assert [(r["reaction_index"], r["source"]["source_0001"]) for r in records] == [
+        (i, f"ref{i}") for i in (0, 1, 3, 4, 5, 6)
+    ]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_empty_extraction_writes_headers_and_zero_counts(tmp_path, capsys, workers):
+    source = tmp_path / "input.smi"
+    source.write_text("")
+    extract_rules_from_reactions(
+        RuleExtractionConfig(), str(source), str(tmp_path / "rules.tsv"), workers, 2
+    )
+    assert (
+        tmp_path / "rules.tsv"
+    ).read_text() == "rule_smarts\tpopularity\treaction_indices\n"
+    assert (
+        tmp_path / "rules_policy_data.tsv"
+    ).read_text() == "product_smiles\trule_id\n"
+    assert (tmp_path / "rules.stereo.jsonl").read_text() == ""
+    assert not (tmp_path / "rules.errors.tsv").exists()
+    assert not (tmp_path / "rules.audit.tsv").exists()
+    assert "processed 0 reactions, failed 0" in capsys.readouterr().out
+
+
+def test_strict_extraction_releases_product_spool_on_error(tmp_path, monkeypatch):
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(spool))
+    source = tmp_path / "input.smi"
+    source.write_text("not_a_reaction>>>bad\n")
+    with pytest.raises(ValueError):
+        extract_rules_from_reactions(
+            RuleExtractionConfig(), str(source), str(tmp_path / "rules.tsv"), 1, 2
+        )
+    assert not list(spool.iterdir())
+    assert not (tmp_path / "rules.tsv").exists()
 
 
 def test_parallel_extraction_timeout_scales_with_batch_size(monkeypatch, tmp_path):

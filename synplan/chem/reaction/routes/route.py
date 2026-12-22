@@ -18,6 +18,7 @@ from chython import inchi_key
 from synplan.chem.building_blocks import (
     BuildingBlockCatalogue,
 )
+from synplan.chem.reaction import Reaction
 from synplan.chem.reaction.routes.io.json import read_route_tree, route_tree
 from synplan.chem.reaction.routes.representation.route_cgr import build_route_cgr
 from synplan.chem.reaction.routes.traversal import (
@@ -38,12 +39,13 @@ from synplan.utils.routedraw import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Reversible, Sequence
 
     from chython.containers import MoleculeContainer, ReactionContainer
 
     from synplan.chem.reaction.routes.contracts import RouteCGRBuildResult, RouteNode
     from synplan.chem.reaction.routes.representation.container import RouteCGRContainer
+    from synplan.mcts.node import Node
     from synplan.mcts.tree import Tree
 
 __all__ = [
@@ -166,6 +168,86 @@ def _origin(metadata: dict[str, Any]) -> StepOrigin:
     )
 
 
+def _search_reaction(before: Node, after: Node) -> Reaction:
+    """Keep the reactor's molecule identities, coordinates and local evidence."""
+    return Reaction(
+        [x.molecule for x in after.new_precursors],
+        [before.curr_precursor.molecule],
+        meta={
+            **after.rma_metadata(),
+            "stereo_events": list(after.stereo_events),
+            "stereo_obligations": list(after.stereo_obligations.local)
+            if after.stereo_obligations is not before.stereo_obligations
+            else [],
+            "stereo_evidence": list(after.stereo_evidence),
+            "selectivity_evidence_status": "not_evaluated",
+        },
+    )
+
+
+def _synthesis_order(
+    node_ids: Reversible[int], reconstructed: Route | None
+) -> Iterator[tuple[int, Step | None]]:
+    """Pair each source node with its saved chemistry, in legacy export order.
+
+    A fresh search path runs backwards. A stereo reconstruction has already
+    grouped the branches, so its origins, not path positions, identify nodes.
+    """
+    if reconstructed is None:
+        for node_id in reversed(node_ids):
+            yield node_id, None
+    else:
+        path = set(node_ids)
+        for step in reconstructed.steps:
+            source_id = step.origin.tree_node_id
+            if source_id not in path:
+                # Never borrow evidence from a sibling route in the same tree.
+                raise KeyError(source_id)
+            yield source_id, step
+
+
+def tree_steps(tree: Tree, node_id: int) -> Iterator[Step]:
+    """Bind chemistry and current node evidence *before* Route linearises them."""
+    reconstructed = getattr(tree.nodes[node_id], "reconstructed_route", None)
+    path = tree.route_node_ids(node_id)[1:]
+    for source_id, saved in _synthesis_order(path, reconstructed):
+        node = tree.nodes[source_id]
+        reaction = (
+            saved.reaction
+            if saved is not None
+            else _search_reaction(tree.nodes[tree.parents[source_id]], node)
+        )
+        yield Step(
+            reaction,
+            reaction.products[0],
+            StepOrigin(node.rule_key, node.rule_source, node.rule_id, source_id),
+            forward_prediction=deepcopy(node.forward_prediction),
+        )
+
+
+def tree_step_metadata(tree: Tree, node_id: int) -> dict[int, dict]:
+    """Project the same order for dict exporters without constructing reactions."""
+    details = tree.route_details(node_id).get("steps", [])
+    by_node = {detail["node_id"]: detail for detail in details}
+    reconstructed = getattr(tree.nodes[node_id], "reconstructed_route", None)
+    result = {}
+    for index, (source_id, _) in enumerate(_synthesis_order(by_node, reconstructed)):
+        detail = by_node[source_id]
+        fields = {
+            "step_id": index,
+            "tree_node_id": source_id,
+            "rule_id": detail.get("rule_id"),
+            "rule_source": detail.get("rule_source"),
+            "rule_key": detail.get("rule_key"),
+        }
+        prediction = tree.nodes[source_id].forward_prediction
+        if prediction is not None:
+            fields["meta"] = {"forward_prediction": prediction}
+        result[index] = fields
+    # Legacy consumers also see the dict's insertion order, target first.
+    return dict(reversed(result.items()))
+
+
 @dataclass(frozen=True)
 class Route:
     """A single retrosynthetic route: its steps, its verdict, and nothing else.
@@ -216,26 +298,13 @@ class Route:
         if node_id not in tree.nodes:
             raise KeyError(node_id)
         assessed_route = getattr(tree, "assessed_routes", {}).get(node_id)
-        metadata = tree.step_metadata(node_id)
         try:
             likelihood = tree.route_log_likelihood(node_id)
         except ValueError:
             # Old records and curated rules have no policy probability.
             likelihood = None
-        steps = tuple(
-            # one product per step by construction: the precursor being expanded
-            Step(
-                reaction,
-                reaction.products[0],
-                _origin(metadata.get(index, {})),
-                forward_prediction=deepcopy(
-                    metadata.get(index, {}).get("meta", {}).get("forward_prediction")
-                ),
-            )
-            for index, reaction in enumerate(tree.synthesis_route(node_id))
-        )
         route = cls(
-            steps=steps,
+            steps=tuple(tree_steps(tree, node_id)),
             unresolved=frozenset(
                 molecule_key(precursor.molecule)
                 for precursor in tree.nodes[node_id].precursors_to_expand

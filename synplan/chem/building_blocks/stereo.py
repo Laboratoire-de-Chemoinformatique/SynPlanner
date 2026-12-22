@@ -2,10 +2,16 @@
 
 from functools import lru_cache
 
-from chython import inchi_key, smiles
-from chython.containers import MoleculeContainer
+from chython import inchi_key
+from frozendict import frozendict
 
-from synplan.chem.building_blocks.core import match_building_blocks
+from synplan.chem.building_blocks.core import (
+    BuildingBlock,
+    BuildingBlockCatalogue,
+    catalogue_from_blocks,
+    match_building_blocks,
+)
+from synplan.chem.building_blocks.preparation import read_stock_molecule
 from synplan.chem.mapping import (
     MappingBudgetExceeded,
     backend_preparation,
@@ -22,9 +28,9 @@ from synplan.chem.stereo import (
 @lru_cache(maxsize=8192)
 def record_molecule(smiles_text, key):
     with backend_preparation():
-        candidate = smiles(smiles_text, strict_stereo=True)
-        if not isinstance(candidate, MoleculeContainer):
-            raise ValueError("catalogue record must contain a molecule")
+        candidate = read_stock_molecule(
+            smiles_text, error="catalogue record must contain a molecule"
+        )
         candidate.thiele()
         if inchi_key(candidate) != key:
             raise ValueError("catalogue record SMILES and InChIKey disagree")
@@ -125,6 +131,34 @@ def compatible_records(
         # Already verified records remain valid existential matches. Never claim
         # that the incomplete set contains the globally cheapest supplier.
     return tuple(compatible)
+
+
+def catalogue_from_smiles_stock(leaves, stock) -> BuildingBlockCatalogue:
+    """Adapt only purchased leaves for a stereo audit of legacy SMILES stock."""
+    return catalogue_from_blocks(
+        BuildingBlock(text, inchi_key(leaf), False)
+        for leaf in leaves
+        if (text := str(leaf)) in stock
+    )
+
+
+def catalogue_from_selected_stock(leaves) -> BuildingBlockCatalogue:
+    """Rebuild an audit catalogue from detached selections, not a new release.
+
+    Selections are route metadata, not on-disk stock records. They carry the
+    chosen material and its provenance, not a standalone ``has_stereo`` flag.
+    """
+    return catalogue_from_blocks(
+        BuildingBlock(
+            record["smiles"],
+            record["inchikey"],
+            True,
+            tuple(frozendict(source) for source in record.get("sources", ())),
+            record.get("stereo_type", ""),
+        )
+        for leaf in leaves
+        if (record := leaf.meta.get("selected_stock"))
+    )
 
 
 def selected_record(record):

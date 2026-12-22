@@ -49,16 +49,12 @@ class RouteCGRContainer(CGRContainer):
         snapshots = None
         if hasattr(self, "route_stereo_steps"):
             from .deconvolution import reactions_from_route_cgr
-            from .stereo import snapshot
+            from .stereo import remap_reaction_atoms, snapshot
 
             snapshots = {}
             for step, reaction in reactions_from_route_cgr(self).items():
-                for molecule in reaction.molecules():
-                    molecule.remap(
-                        {n: m for n, m in mapping.items() if molecule.has_atom(n)}
-                    )
                 reaction.meta.pop("rma_applications", None)
-                reaction.flush_cache()
+                remap_reaction_atoms(reaction, (mapping,))
                 snapshots[str(step + 1)] = snapshot(reaction, reaction.compose())
         result = super().remap(mapping, copy=copy)
         if snapshots is not None:

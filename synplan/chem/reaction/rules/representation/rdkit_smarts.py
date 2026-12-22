@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from chython import smarts
@@ -108,54 +108,6 @@ class SMARTSRoundtripResult:
         return payload
 
 
-def _result(
-    original_smarts: str,
-    *,
-    rdkit_smarts: str = "",
-    parse_status: str,
-    atom_map_status: str = "not_checked",
-    warnings: list[str] | None = None,
-    errors: list[str] | None = None,
-    strict: bool,
-) -> RDKitSMARTSConversionResult:
-    return RDKitSMARTSConversionResult(
-        original_smarts=original_smarts,
-        rdkit_smarts=rdkit_smarts,
-        parse_status=parse_status,
-        atom_map_status=atom_map_status,
-        warnings=tuple(warnings or ()),
-        errors=tuple(errors or ()),
-        strict=strict,
-    )
-
-
-def _chython_result(
-    rdkit_smarts: str,
-    *,
-    chython_smarts: str = "",
-    rdkit_parse_status: str,
-    chython_parse_status: str,
-    atom_map_status: str = "not_checked",
-    roundtrip_equal: bool | None = None,
-    expected_chython_smarts: str | None = None,
-    warnings: list[str] | None = None,
-    errors: list[str] | None = None,
-    strict: bool,
-) -> ChythonSMARTSConversionResult:
-    return ChythonSMARTSConversionResult(
-        rdkit_smarts=rdkit_smarts,
-        chython_smarts=chython_smarts,
-        rdkit_parse_status=rdkit_parse_status,
-        chython_parse_status=chython_parse_status,
-        atom_map_status=atom_map_status,
-        roundtrip_equal=roundtrip_equal,
-        expected_chython_smarts=expected_chython_smarts,
-        warnings=tuple(warnings or ()),
-        errors=tuple(errors or ()),
-        strict=strict,
-    )
-
-
 def _side_to_smarts(molecules: list[Any]) -> str:
     return ".".join(str(molecule) for molecule in molecules)
 
@@ -169,14 +121,6 @@ def _reaction_to_smarts(reaction: Any) -> str:
             _side_to_smarts(list(reaction.products)),
         ]
     )
-
-
-def _reaction_to_rdkit_smarts(reaction: Any) -> str:
-    return _reaction_to_smarts(reaction)
-
-
-def _reaction_to_chython_smarts(reaction: Any) -> str:
-    return _reaction_to_smarts(reaction)
 
 
 def _strip_radical_annotations(smarts_text: str) -> str:
@@ -199,18 +143,25 @@ def _roundtrip_smarts_equal(observed: str, expected: str) -> bool:
     )
 
 
-def _split_top_level(text: str, separator: str) -> list[str]:
-    parts: list[str] = []
-    start = 0
-    paren_depth = 0
-    for index, char in enumerate(text):
+def top_level_positions(text, separator, start=0):
+    """Skip separators inside recursive SMARTS queries."""
+    depth = 0
+    for i in range(start, len(text)):
+        char = text[i]
         if char == "(":
-            paren_depth += 1
-        elif char == ")" and paren_depth:
-            paren_depth -= 1
-        elif char == separator and paren_depth == 0:
-            parts.append(text[start:index])
-            start = index + 1
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+        elif char == separator and not depth:
+            yield i
+
+
+def _split_top_level(text: str, separator: str) -> list[str]:
+    parts = []
+    start = 0
+    for i in top_level_positions(text, separator):
+        parts.append(text[start:i])
+        start = i + 1
     parts.append(text[start:])
     return parts
 
@@ -218,29 +169,27 @@ def _split_top_level(text: str, separator: str) -> list[str]:
 def _strip_full_side_parentheses(side_smarts: str) -> str:
     side_smarts = side_smarts.strip()
     while side_smarts.startswith("(") and side_smarts.endswith(")"):
-        depth = 0
-        in_atom = False
-        wraps_full_side = True
-        for index, char in enumerate(side_smarts):
-            if char == "[":
-                in_atom = True
-            elif char == "]":
-                in_atom = False
-            elif not in_atom:
-                if char == "(":
-                    depth += 1
-                elif char == ")":
-                    depth -= 1
-                    if depth == 0 and index != len(side_smarts) - 1:
-                        wraps_full_side = False
-                        break
-                    if depth < 0:
-                        wraps_full_side = False
-                        break
-        if not wraps_full_side or depth != 0:
+        if not wraps_full_side(side_smarts):
             break
         side_smarts = side_smarts[1:-1].strip()
     return side_smarts
+
+
+def wraps_full_side(side_smarts: str) -> bool:
+    """Whether the opening parenthesis encloses the entire reaction side."""
+    depth = 0
+    delta = {"(": 1, ")": -1}
+    in_atom = False
+    for i, char in enumerate(side_smarts):
+        if char in "[]":
+            in_atom = char == "["
+            continue
+        if in_atom or char not in delta:
+            continue
+        depth += delta[char]
+        if depth <= 0:
+            return depth == 0 and i == len(side_smarts) - 1
+    return depth == 0
 
 
 def _drop_rdkit_neutral_charge(primitive: str) -> str | None:
@@ -269,37 +218,18 @@ def _normalize_rdkit_atom_query_for_chython(atom_query: str) -> str:
 
 
 def _normalize_rdkit_atom_queries_for_chython(reaction_smarts: str) -> str:
-    normalized: list[str] = []
-    index = 0
-    while index < len(reaction_smarts):
-        char = reaction_smarts[index]
-        if char != "[":
-            normalized.append(char)
-            index += 1
-            continue
-
-        atom_start = index
-        index += 1
-        paren_depth = 0
-        while index < len(reaction_smarts):
-            current = reaction_smarts[index]
-            if current == "(":
-                paren_depth += 1
-            elif current == ")" and paren_depth:
-                paren_depth -= 1
-            elif current == "]" and paren_depth == 0:
-                atom_query = reaction_smarts[atom_start + 1 : index]
-                normalized.append(
-                    "[" + _normalize_rdkit_atom_query_for_chython(atom_query) + "]"
-                )
-                index += 1
-                break
-            index += 1
-        else:
-            normalized.append(reaction_smarts[atom_start:])
+    parts = []
+    start = 0
+    while (opening := reaction_smarts.find("[", start)) != -1:
+        closing = next(top_level_positions(reaction_smarts, "]", opening + 1), None)
+        if closing is None:
             break
-
-    return "".join(normalized)
+        parts.append(reaction_smarts[start : opening + 1])
+        query = reaction_smarts[opening + 1 : closing]
+        parts.append(_normalize_rdkit_atom_query_for_chython(query))
+        start = closing
+    parts.append(reaction_smarts[start:])
+    return "".join(parts)
 
 
 def normalize_rdkit_rule_smarts_for_chython(rdkit_smarts: str) -> str:
@@ -358,16 +288,12 @@ def _chython_atom_signature(atom: Any) -> dict[str, Any]:
 def _rdkit_bond_order(bond: Any) -> int | None:
     from rdkit import Chem
 
-    bond_type = bond.GetBondType()
-    if bond_type == Chem.BondType.SINGLE:
-        return 1
-    if bond_type == Chem.BondType.DOUBLE:
-        return 2
-    if bond_type == Chem.BondType.TRIPLE:
-        return 3
-    if bond_type == Chem.BondType.AROMATIC:
-        return 4
-    return None
+    return {
+        Chem.BondType.SINGLE: 1,
+        Chem.BondType.DOUBLE: 2,
+        Chem.BondType.TRIPLE: 3,
+        Chem.BondType.AROMATIC: 4,
+    }.get(bond.GetBondType())
 
 
 def _chython_bonds_by_map(molecule: Any) -> dict[tuple[int, int], int]:
@@ -389,143 +315,124 @@ def _rdkit_bonds_by_map(fragment_mol: Any) -> dict[tuple[int, int], int | None]:
     return bonds
 
 
-def _verify_atom_query(
-    *,
-    side: str,
-    fragment_index: int,
-    atom_map: int,
-    chython_atom: Any,
-    rdkit_atom: Any,
-    warnings: list[str],
-    errors: list[str],
-) -> None:
-    signature = _chython_atom_signature(chython_atom)
-    query_text = _query_text(rdkit_atom)
-    prefix = f"{side}[{fragment_index}] atom_map={atom_map}"
+@dataclass
+class QueryAudit:
+    """Collect conversion diagnostics in fragment and atom order."""
 
-    if signature["atomic_number"] != rdkit_atom.GetAtomicNum():
-        errors.append(
-            f"{prefix}: atomic number mismatch "
-            f"chython={signature['atomic_number']} rdkit={rdkit_atom.GetAtomicNum()}"
-        )
-    if signature["charge"] != rdkit_atom.GetFormalCharge():
-        errors.append(
-            f"{prefix}: charge mismatch "
-            f"chython={signature['charge']} rdkit={rdkit_atom.GetFormalCharge()}"
-        )
-    chython_isotope = signature["isotope"] or 0
-    if chython_isotope != rdkit_atom.GetIsotope():
-        errors.append(
-            f"{prefix}: isotope mismatch "
-            f"chython={chython_isotope} rdkit={rdkit_atom.GetIsotope()}"
-        )
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
-    implicit_hydrogens = signature["implicit_hydrogens"]
-    if implicit_hydrogens and not _query_has_all_values(
-        query_text, "AtomHCount", implicit_hydrogens
-    ):
-        errors.append(
-            f"{prefix}: RDKit query does not expose Chython H-count "
-            f"{implicit_hydrogens}"
-        )
+    def verify_identity(self, prefix, signature, rdkit_atom):
+        for name, chython_value, rdkit_value in (
+            ("atomic number", signature["atomic_number"], rdkit_atom.GetAtomicNum()),
+            ("charge", signature["charge"], rdkit_atom.GetFormalCharge()),
+            ("isotope", signature["isotope"] or 0, rdkit_atom.GetIsotope()),
+        ):
+            if chython_value != rdkit_value:
+                self.errors.append(
+                    f"{prefix}: {name} mismatch chython={chython_value} rdkit={rdkit_value}"
+                )
 
-    neighbors = signature["neighbors"]
-    if neighbors and not _query_has_all_values(
-        query_text, "AtomExplicitDegree", neighbors
-    ):
-        errors.append(
-            f"{prefix}: RDKit query does not expose Chython degree {neighbors}"
-        )
-
-    ring_sizes = signature["ring_sizes"]
-    if ring_sizes and not _query_has_all_values(
-        query_text, "AtomMinRingSize", ring_sizes
-    ):
-        errors.append(
-            f"{prefix}: RDKit query does not expose Chython ring sizes {ring_sizes}"
-        )
-
-    hybridization = signature["hybridization"]
-    if hybridization == (4,) and not rdkit_atom.GetIsAromatic():
-        errors.append(
-            f"{prefix}: Chython aromatic query parsed as non-aromatic RDKit atom"
-        )
-    elif hybridization == (1, 2, 3) and rdkit_atom.GetIsAromatic():
-        errors.append(
-            f"{prefix}: Chython aliphatic query parsed as aromatic RDKit atom"
-        )
-    elif hybridization and hybridization not in ((1, 2, 3), (4,)):
-        warnings.append(
-            f"{prefix}: unverified Chython hybridization query {hybridization}"
-        )
-
-    ring_connectivity = signature["ring_connectivity"]
-    if ring_connectivity and not _query_has_all_values(
-        query_text, "AtomRingBondCount", ring_connectivity
-    ):
-        errors.append(
-            f"{prefix}: RDKit query does not expose Chython ring connectivity "
-            f"{ring_connectivity}"
-        )
-
-    # heteroatoms is chython's <y>, which Daylight and RDKit have no primitive for
-    for field in ("rings_count", "heteroatoms"):
-        value = signature[field]
-        if value:
-            warnings.append(f"{prefix}: unverified Chython {field} query {value}")
-
-    if signature["is_radical"]:
-        warnings.append(f"{prefix}: unverified Chython radical query")
-
-
-def _verify_fragment(
-    *,
-    side: str,
-    fragment_index: int,
-    chython_molecule: Any,
-    rdkit_molecule: Any,
-    warnings: list[str],
-    errors: list[str],
-) -> None:
-    chython_atoms = {atom_map: atom for atom_map, atom in chython_molecule.atoms()}
-    rdkit_atoms = {atom.GetAtomMapNum(): atom for atom in rdkit_molecule.GetAtoms()}
-
-    if tuple(chython_atoms) != tuple(rdkit_atoms):
-        errors.append(
-            f"{side}[{fragment_index}]: atom-map order mismatch "
-            f"chython={tuple(chython_atoms)} rdkit={tuple(rdkit_atoms)}"
-        )
-    if set(chython_atoms) != set(rdkit_atoms):
-        errors.append(
-            f"{side}[{fragment_index}]: atom-map set mismatch "
-            f"chython={sorted(chython_atoms)} rdkit={sorted(rdkit_atoms)}"
-        )
-        return
-
-    for atom_map, chython_atom in chython_atoms.items():
-        _verify_atom_query(
-            side=side,
-            fragment_index=fragment_index,
-            atom_map=atom_map,
-            chython_atom=chython_atom,
-            rdkit_atom=rdkit_atoms[atom_map],
-            warnings=warnings,
-            errors=errors,
-        )
-
-    chython_bonds = _chython_bonds_by_map(chython_molecule)
-    rdkit_bonds = _rdkit_bonds_by_map(rdkit_molecule)
-    if set(chython_bonds) != set(rdkit_bonds):
-        errors.append(
-            f"{side}[{fragment_index}]: bond map set mismatch "
-            f"chython={sorted(chython_bonds)} rdkit={sorted(rdkit_bonds)}"
-        )
-    for bond_key in sorted(set(chython_bonds) & set(rdkit_bonds)):
-        if chython_bonds[bond_key] != rdkit_bonds[bond_key]:
-            errors.append(
-                f"{side}[{fragment_index}]: bond order mismatch {bond_key} "
-                f"chython={chython_bonds[bond_key]} rdkit={rdkit_bonds[bond_key]}"
+    def verify_hybridization(self, prefix, signature, rdkit_atom):
+        hybridization = signature["hybridization"]
+        if hybridization == (4,) and not rdkit_atom.GetIsAromatic():
+            self.errors.append(
+                f"{prefix}: Chython aromatic query parsed as non-aromatic RDKit atom"
             )
+        elif hybridization == (1, 2, 3) and rdkit_atom.GetIsAromatic():
+            self.errors.append(
+                f"{prefix}: Chython aliphatic query parsed as aromatic RDKit atom"
+            )
+        elif hybridization and hybridization not in ((1, 2, 3), (4,)):
+            self.warnings.append(
+                f"{prefix}: unverified Chython hybridization query {hybridization}"
+            )
+
+    def verify_atom(self, prefix, chython_atom, rdkit_atom):
+        signature = _chython_atom_signature(chython_atom)
+        query_text = _query_text(rdkit_atom)
+        self.verify_identity(prefix, signature, rdkit_atom)
+        for key, query_name, label in (
+            ("implicit_hydrogens", "AtomHCount", "H-count"),
+            ("neighbors", "AtomExplicitDegree", "degree"),
+            ("ring_sizes", "AtomMinRingSize", "ring sizes"),
+        ):
+            self.verify_values(
+                signature[key],
+                query_text,
+                query_name,
+                f"{prefix}: RDKit query does not expose Chython {label}",
+            )
+        self.verify_hybridization(prefix, signature, rdkit_atom)
+        self.verify_values(
+            signature["ring_connectivity"],
+            query_text,
+            "AtomRingBondCount",
+            f"{prefix}: RDKit query does not expose Chython ring connectivity",
+        )
+        # heteroatoms is chython's <y>, which Daylight and RDKit have no primitive for
+        for key in ("rings_count", "heteroatoms"):
+            value = signature[key]
+            if value:
+                self.warnings.append(
+                    f"{prefix}: unverified Chython {key} query {value}"
+                )
+
+        if signature["is_radical"]:
+            self.warnings.append(f"{prefix}: unverified Chython radical query")
+
+    def verify_values(self, values, query_text, query_name, message):
+        if values and not _query_has_all_values(query_text, query_name, values):
+            self.errors.append(f"{message} {values}")
+
+    def verify_bonds(self, prefix, chython_molecule, rdkit_molecule):
+        chython_bonds = _chython_bonds_by_map(chython_molecule)
+        rdkit_bonds = _rdkit_bonds_by_map(rdkit_molecule)
+        if set(chython_bonds) != set(rdkit_bonds):
+            self.errors.append(
+                f"{prefix}: bond map set mismatch "
+                f"chython={sorted(chython_bonds)} rdkit={sorted(rdkit_bonds)}"
+            )
+        for bond_key in sorted(set(chython_bonds) & set(rdkit_bonds)):
+            if chython_bonds[bond_key] != rdkit_bonds[bond_key]:
+                self.errors.append(
+                    f"{prefix}: bond order mismatch {bond_key} "
+                    f"chython={chython_bonds[bond_key]} rdkit={rdkit_bonds[bond_key]}"
+                )
+
+    def verify_fragment(self, prefix, chython_molecule, rdkit_molecule):
+        chython_atoms = {atom_map: atom for atom_map, atom in chython_molecule.atoms()}
+        rdkit_atoms = {atom.GetAtomMapNum(): atom for atom in rdkit_molecule.GetAtoms()}
+
+        if tuple(chython_atoms) != tuple(rdkit_atoms):
+            self.errors.append(
+                f"{prefix}: atom-map order mismatch "
+                f"chython={tuple(chython_atoms)} rdkit={tuple(rdkit_atoms)}"
+            )
+        if set(chython_atoms) != set(rdkit_atoms):
+            self.errors.append(
+                f"{prefix}: atom-map set mismatch "
+                f"chython={sorted(chython_atoms)} rdkit={sorted(rdkit_atoms)}"
+            )
+            return
+
+        for atom_map, atom in chython_atoms.items():
+            self.verify_atom(
+                f"{prefix} atom_map={atom_map}", atom, rdkit_atoms[atom_map]
+            )
+        self.verify_bonds(prefix, chython_molecule, rdkit_molecule)
+
+    def verify_side(self, side, chython_molecules, rdkit_molecules):
+        if len(chython_molecules) != len(rdkit_molecules):
+            self.errors.append(
+                f"{side}: fragment count mismatch "
+                f"chython={len(chython_molecules)} rdkit={len(rdkit_molecules)}"
+            )
+            return
+        for index, (original, converted) in enumerate(
+            zip(chython_molecules, rdkit_molecules, strict=True)
+        ):
+            self.verify_fragment(f"{side}[{index}]", original, converted)
 
 
 def _parse_rdkit_side(
@@ -550,23 +457,28 @@ def _atom_map_status(
     chython_sides: list[list[Any]], rdkit_sides: list[list[Any]]
 ) -> str:
     rdkit_maps = [
-        tuple(_map for molecule in side for _map in _fragment_atom_maps(molecule))
+        {
+            atom_map
+            for molecule in side
+            for atom_map in _fragment_atom_maps(molecule)
+            if atom_map > 0
+        }
         for side in rdkit_sides
     ]
-    explicit_maps = {
-        atom_map for side in rdkit_maps for atom_map in side if atom_map > 0
-    }
+    explicit_maps = set().union(*rdkit_maps)
     chython_maps = [
-        {
-            _map
-            for molecule in side
-            for _map, _atom in molecule.atoms()
-            if _map in explicit_maps
-        }
+        {atom_map for molecule in side for atom_map, _ in molecule.atoms()}
+        & explicit_maps
         for side in chython_sides
     ]
-    rdkit_maps = [{_map for _map in side if _map > 0} for side in rdkit_maps]
     return "ok" if chython_maps == rdkit_maps else "mismatch"
+
+
+def verify_atom_maps(chython_sides, rdkit_sides, errors):
+    status = _atom_map_status(chython_sides, rdkit_sides)
+    if status != "ok":
+        errors.append("atom-map sequence mismatch across reaction sides")
+    return status
 
 
 def _chython_sides_from_reaction(reaction: Any) -> list[list[Any]]:
@@ -614,46 +526,27 @@ def chython_rule_smarts_to_rdkit_smarts(
     try:
         reaction = smarts(rule_smarts)
     except Exception as exc:
-        return _result(
-            rule_smarts,
+        return RDKitSMARTSConversionResult(
+            original_smarts=rule_smarts,
+            rdkit_smarts="",
+            atom_map_status="not_checked",
             parse_status="chython_parse_failed",
-            errors=[f"{type(exc).__name__}: {exc}"],
+            errors=(f"{type(exc).__name__}: {exc}",),
             strict=strict,
         )
 
-    rdkit_smarts = _reaction_to_rdkit_smarts(reaction)
+    rdkit_smarts = _reaction_to_smarts(reaction)
     chython_sides = _chython_sides_from_reaction(reaction)
-    side_names = ["reactants", "reagents", "products"]
-
-    warnings: list[str] = []
-    errors: list[str] = []
+    audit = QueryAudit()
+    errors, warnings = audit.errors, audit.warnings
     rdkit_sides = _rdkit_sides_from_smarts(rdkit_smarts, errors)
     _validate_rdkit_reaction_smarts(rdkit_smarts, errors)
-
-    for side, chython_molecules, rdkit_molecules in zip(
-        side_names, chython_sides, rdkit_sides, strict=True
+    for side, original, converted in zip(
+        ("reactants", "reagents", "products"), chython_sides, rdkit_sides, strict=True
     ):
-        if len(chython_molecules) != len(rdkit_molecules):
-            errors.append(
-                f"{side}: fragment count mismatch "
-                f"chython={len(chython_molecules)} rdkit={len(rdkit_molecules)}"
-            )
-            continue
-        for index, (chython_molecule, rdkit_molecule) in enumerate(
-            zip(chython_molecules, rdkit_molecules, strict=True)
-        ):
-            _verify_fragment(
-                side=side,
-                fragment_index=index,
-                chython_molecule=chython_molecule,
-                rdkit_molecule=rdkit_molecule,
-                warnings=warnings,
-                errors=errors,
-            )
+        audit.verify_side(side, original, converted)
 
-    atom_map_status = _atom_map_status(chython_sides, rdkit_sides)
-    if atom_map_status != "ok":
-        errors.append("atom-map sequence mismatch across reaction sides")
+    atom_map_status = verify_atom_maps(chython_sides, rdkit_sides, errors)
 
     if strict and warnings:
         errors.extend(f"strict semantic warning: {warning}" for warning in warnings)
@@ -662,14 +555,28 @@ def chython_rule_smarts_to_rdkit_smarts(
     if errors:
         parse_status = "semantic_loss" if rdkit_smarts else "rdkit_parse_failed"
 
-    return _result(
-        rule_smarts,
+    return RDKitSMARTSConversionResult(
+        original_smarts=rule_smarts,
         rdkit_smarts=rdkit_smarts,
         parse_status=parse_status,
         atom_map_status=atom_map_status,
-        warnings=warnings,
-        errors=errors,
+        warnings=tuple(warnings),
+        errors=tuple(errors),
         strict=strict,
+    )
+
+
+def compare_expected_smarts(observed: str, expected: str) -> tuple[bool, str]:
+    if observed == expected:
+        return True, ""
+    if _roundtrip_smarts_equal(observed, expected):
+        return True, (
+            "Chython-normalized SMARTS matches expected SMARTS after "
+            "dropping radical CXSMARTS annotations"
+        )
+    return False, (
+        "Chython-normalized SMARTS does not match expected SMARTS: "
+        f"expected={expected!r} observed={observed!r}"
     )
 
 
@@ -702,57 +609,45 @@ def rdkit_rule_smarts_to_chython_smarts(
     try:
         reaction = smarts(normalized_rdkit_smarts)
     except Exception as exc:
-        return _chython_result(
-            normalized_rdkit_smarts,
+        return ChythonSMARTSConversionResult(
+            rdkit_smarts=normalized_rdkit_smarts,
+            chython_smarts="",
+            atom_map_status="not_checked",
             rdkit_parse_status=rdkit_parse_status,
             chython_parse_status="chython_parse_failed",
-            errors=[*errors, f"{type(exc).__name__}: {exc}"],
+            errors=(*errors, f"{type(exc).__name__}: {exc}"),
             strict=strict,
             expected_chython_smarts=expected_chython_smarts,
         )
 
-    chython_smarts = _reaction_to_chython_smarts(reaction)
+    chython_smarts = _reaction_to_smarts(reaction)
     chython_sides = _chython_sides_from_reaction(reaction)
-    atom_map_status = _atom_map_status(chython_sides, rdkit_sides)
-    if atom_map_status != "ok":
-        errors.append("atom-map sequence mismatch across reaction sides")
+    atom_map_status = verify_atom_maps(chython_sides, rdkit_sides, errors)
 
-    roundtrip_equal: bool | None = None
+    roundtrip_equal = None
     if expected_chython_smarts is not None:
-        exact_equal = chython_smarts == expected_chython_smarts
-        roundtrip_equal = exact_equal or _roundtrip_smarts_equal(
+        roundtrip_equal, message = compare_expected_smarts(
             chython_smarts, expected_chython_smarts
         )
-        if roundtrip_equal and not exact_equal:
-            warnings.append(
-                "Chython-normalized SMARTS matches expected SMARTS after "
-                "dropping radical CXSMARTS annotations"
-            )
-        if not roundtrip_equal:
-            message = (
-                "Chython-normalized SMARTS does not match expected SMARTS: "
-                f"expected={expected_chython_smarts!r} observed={chython_smarts!r}"
-            )
-            if strict:
-                errors.append(message)
-            else:
-                warnings.append(message)
+        if message:
+            target = errors if strict and not roundtrip_equal else warnings
+            target.append(message)
     elif chython_smarts != normalized_rdkit_smarts:
         warnings.append(
             "Chython-normalized SMARTS differs from input RDKit SMARTS; "
             "no expected Chython SMARTS was provided"
         )
 
-    return _chython_result(
-        normalized_rdkit_smarts,
+    return ChythonSMARTSConversionResult(
+        rdkit_smarts=normalized_rdkit_smarts,
         chython_smarts=chython_smarts,
         rdkit_parse_status=rdkit_parse_status,
         chython_parse_status="ok",
         atom_map_status=atom_map_status,
         roundtrip_equal=roundtrip_equal,
         expected_chython_smarts=expected_chython_smarts,
-        warnings=warnings,
-        errors=errors,
+        warnings=tuple(warnings),
+        errors=tuple(errors),
         strict=strict,
     )
 

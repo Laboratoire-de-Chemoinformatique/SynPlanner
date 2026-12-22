@@ -30,7 +30,7 @@ class BaseConfigModel(BaseModel):
     def from_yaml(cls, file_path: str):
         """Create instance from YAML file. Backward-compatible wrapper."""
         with open(file_path, encoding="utf-8") as f:
-            return cls.model_validate(yaml.safe_load(f) or {})
+            return cls.from_dict(yaml.safe_load(f) or {})
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary. Backward-compatible wrapper."""

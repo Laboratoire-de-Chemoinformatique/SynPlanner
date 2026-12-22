@@ -48,6 +48,14 @@ def restore(record, cgr):
     return reaction
 
 
+def remap_reaction_atoms(reaction, mappings):
+    """Apply each mapping to the atoms present in each reaction participant."""
+    for mapping in mappings:
+        for molecule in reaction.molecules():
+            molecule.remap({n: m for n, m in mapping.items() if molecule.has_atom(n)})
+    reaction.flush_cache()
+
+
 def remap_source_cgr(cgr, mapping, *, copy=True):
     source = getattr(cgr, "_stereo_source", None)
     result = cgr.remap(mapping, copy=copy)
@@ -55,8 +63,6 @@ def remap_source_cgr(cgr, mapping, *, copy=True):
         result = cgr
     if source is not None:
         source = source.copy()
-        for molecule in source.molecules():
-            molecule.remap({n: m for n, m in mapping.items() if molecule.has_atom(n)})
-        source.flush_cache()
+        remap_reaction_atoms(source, (mapping,))
         result._stereo_source = source
     return result

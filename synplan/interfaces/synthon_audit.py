@@ -8,7 +8,6 @@ failure sidecars, reproducible counters and atomic publication of a complete run
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import os
 import time
@@ -21,6 +20,7 @@ from typing import Any, TextIO
 
 from synplan import __version__
 from synplan.chem.synthon.config import SynthonConfig
+from synplan.utils.io import sha256_file
 
 FALLBACK_HEADER = "# input_record\tsource_info\tstatus\tdetail\n"
 ERROR_HEADER = "# input_record\tsource_info\tstage\terror_type\terror_message\n"
@@ -292,14 +292,6 @@ class AuditOutcome:
     errors: tuple[AuditError, ...] = ()
     retryable: bool = False
     metrics: Mapping[str, int | bool] = field(default_factory=dict)
-
-
-def sha256_file(path: str | Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _file_metadata(
