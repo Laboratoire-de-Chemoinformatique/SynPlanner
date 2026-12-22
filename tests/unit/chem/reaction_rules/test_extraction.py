@@ -233,17 +233,22 @@ def test_ordered_batches_preserve_sources_across_all_outputs(tmp_path, capsys):
             ignore_errors=True,
         )
         files = {
-            path.name: path.read_text().replace(str(directory), "<output>")
-            for path in directory.iterdir()
+            path.name: path.read_text(encoding="utf-8") for path in directory.iterdir()
         }
-        return files, capsys.readouterr().out.replace(str(directory), "<output>")
+        manifest = json.loads(files.pop("rules.manifest.json"))
+        # Compare the decoded path before comparing the directory-independent fields.
+        assert manifest.pop("source_stereo_file") == str(
+            directory / "rules.stereo.jsonl"
+        )
+        summary = capsys.readouterr().out.replace(str(directory), "<output>")
+        return files, manifest, summary
 
-    files, summary = run(1)
-    assert run(2) == (files, summary)
+    files, manifest, summary = run(1)
+    assert run(2) == (files, manifest, summary)
     assert (
         "processed 7, extracted 2 rules from 4 reactions (57.1%), failed 1" in summary
     )
-    assert json.loads(files["rules.manifest.json"])["rule_count"] == 2
+    assert manifest["rule_count"] == 2
     assert _tsv_columns(files["rules.tsv"], 2) == [("0,4",), ("1,6",)]
     assert _tsv_columns(files["rules_policy_data.tsv"], 1) == [
         ("0",),
